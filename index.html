@@ -151,6 +151,10 @@ table{border-collapse:separate;border-spacing:0;width:100%}
 .imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}.imgs>div{position:relative;border-radius:14px;overflow:hidden;background:var(--track);min-height:92px;display:flex;align-items:center;justify-content:center}.imgs>div>button:first-child{width:100%}.imgs img{display:block;width:100%;height:110px;object-fit:cover}.imgs p{padding:14px 40px 14px 14px}
 .imgs .rm{position:absolute;right:4px;top:4px;background:var(--surface);color:var(--ink)}
 #ask.big{max-width:min(960px,calc(100% - 24px))}
+.cmp2{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding-top:10px;border-top:1px solid var(--line)}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.tiles .card{padding:13px 15px;border:2px solid transparent;width:100%}.tiles [aria-pressed=true]{border-color:var(--fill)}
+.mbar{display:block;height:8px;border-radius:4px;background:var(--track);overflow:hidden}.mbar i{display:block;height:8px;border-radius:4px;min-width:2px}
+.chip.has{background:var(--track);color:var(--income);padding:0 12px;white-space:nowrap}
 details summary{list-style:none;cursor:pointer}details summary::-webkit-details-marker{display:none}
 .photo{width:100%;max-height:260px;object-fit:contain;border-radius:14px;background:var(--track)}
 .note{font-size:15px;line-height:1.45;color:var(--muted)}
@@ -318,12 +322,15 @@ const hasData = (s) => s.entries.length + s.rec.length + s.accounts.length + s.c
 /* Investitionen liegen in Ausgabengruppen, zählen aber nicht als Ausgabe: Das Geld wechselt nur das Konto. */
 const isInv = (id) => !!find('cats', id)?.inv;
 const kind = (o) => o.type === 'exp' && isInv(o.cat) ? 'inv' : o.type;
+/* Preisänderungen eines Dauerauftrags: steps = [{ from: 'JJJJ-MM', amt }], over = Ausnahmen für einzelne Monate */
+const amtAt = (r, ym) => (r.steps || []).reduce((v, x) => x.from <= ym && x.from >= v.from ? x : v, { from: '', amt: r.amt }).amt;
+const nowAmt = (r) => { const c = curYm(), a = r.start.slice(0, 7), e = (r.end || '').slice(0, 7); return amtAt(r, a > c ? a : e && e < c ? e : c); };
 function recOcc(r, ym) {
   const s = r.start.slice(0, 7), d = diffM(s, ym);
   if (d < 0 || d % FREQ[r.freq][1]) return null;
   const date = ym + '-' + pad(Math.min(r.day || +r.start.slice(8), dim(ym)));
   if (r.end && date > r.end) return null;
-  const amt = r.over && r.over[ym] != null ? r.over[ym] : r.amt;
+  const amt = r.over && r.over[ym] != null ? r.over[ym] : amtAt(r, ym);
   return amt > 0 ? { id: r.id, src: 'r', ym, cat: r.cat, type: r.type, amt, date, note: r.note, scope: r.scope, paid: r.paid, u: r.u } : null;
 }
 function occ(ym) {
@@ -369,9 +376,16 @@ const accMine = (a, bal = live(a)) => a.shared ? r2(bal * S.settings.split / 100
 const wealth = () => r2(S.accounts.reduce((s, a) => s + accMine(a), 0));
 function balAt(a, date) { const t = pdate(date).getTime() + 864e5 - 1; let v = null, vt = -1; (a.hist || []).forEach((h) => { if (h.t <= t && h.t >= vt) { v = h.b; vt = h.t; } }); return v; }
 const wealthAt = (date) => r2(S.accounts.reduce((s, a) => s + accMine(a, balAt(a, date) ?? 0), 0));
-const perMonth = (r) => r.amt / FREQ[r.freq][1];
+const perMonth = (r) => nowAmt(r) / FREQ[r.freq][1];
 const recActive = (r) => !r.end || r.end >= today();
-const deadline = (c) => c.canceled ? '' : c.notice || c.end || '';
+/* Bedeutung des Datums: renew = Vertragsende, valid = Gültigkeit, info = nur zur Erinnerung, ohne Frist */
+const isDoc = (c) => /ausweis|pass\b|führerschein/i.test(c.group + ' ' + c.type);
+const dk = (c) => c.dk || (isDoc(c) ? 'valid' : /(datum|termin|geburtstag|hochzeitstag)$/i.test(c.type) ? 'info' : 'renew');
+const deadline = (c) => c.canceled ? '' : c.notice || (dk(c) === 'info' ? '' : c.end) || '';
+/* Vermögen an einem Tag. Vor dem ersten eingetragenen Kontostand gelten nachgetragene Werte (bis 31 Tage Abstand), sonst null. */
+const firstBal = () => { const t = S.accounts.flatMap((a) => a.hist.map((h) => h.t)); return t.length ? ymd(new Date(Math.min(...t))) : ''; };
+const markAt = (d) => (S.settings.marks || []).map((m) => [Math.abs(pdate(m.d) - pdate(d)) / 864e5, m]).filter((x) => x[0] <= 31).sort((a, b) => a[0] - b[0])[0]?.[1];
+function wealthOn(d) { const f = firstBal(); return f && d >= f ? (d >= today() ? wealth() : wealthAt(d)) : markAt(d)?.amt ?? null; }
 
 /* ========== Übernahme aus der alten App ========== */
 const LEG = { entries: 'entries', accounts: 'accounts', recurring: 'recurring', expGroups: 'exp_groups', incGroups: 'inc_groups', kontoGroups: 'konto_groups', favCats: 'favs', contracts: 'contracts', cashback: 'cashback', cbsitelist: 'cbsitelist', emobProviders: 'emob_providers', emobKmEntries: 'emob_kmentries', emobCharges: 'emob_charges' };
@@ -594,7 +608,7 @@ function occRow(o) {
 const R = {};
 R.start = () => {
   const ym = V.ym, L = occ(ym), now = curYm(), cur = ym === now, past = ym < now;
-  const inc = total(L, 'inc'), done = L.filter((o) => !o.planned), exp = total(done, 'exp'), inv = total(done, 'inv'), plan = r2(total(L, 'exp') + total(L, 'inv') - exp - inv), free = r2(inc - exp - inv - plan), setInv = S.accounts.length > 1 && S.cats.find((c) => c.inv && !(c.from && c.to));
+  const inc = total(L, 'inc'), done = L.filter((o) => !o.planned), exp = total(done, 'exp'), inv = total(done, 'inv'), plan = r2(total(L, 'exp') + total(L, 'inv') - exp - inv), free = r2(inc - exp - inv - plan);
   const left = dim(ym) - +today().slice(8) + 1;
   const hint = !L.length ? 'Noch keine Buchungen in diesem Monat' : !inc ? 'Für diesen Monat fehlen noch Einnahmen' : cur ? (free > 0 ? `Reicht für rund ${eur0(Math.floor(free / left))} € am Tag, noch ${left} ${left === 1 ? 'Tag' : 'Tage'}` : 'Mehr ausgegeben, investiert und geplant als eingenommen') : past ? (free >= 0 ? 'So viel blieb am Monatsende' : 'So viel wurde zu viel ausgegeben') : 'Nach allen geplanten Buchungen';
   const base = Math.max(inc, exp + inv + plan) || 1;
@@ -602,19 +616,19 @@ R.start = () => {
   const next = L.filter((o) => o.planned).reverse().slice(0, 4);
   const sh = L.filter((o) => o.scope === 'shared'), bal = balance();
   const dl = S.contracts.map((c) => ({ c, d: deadline(c) })).filter((x) => x.d && x.d >= today() && daysTo(x.d) <= 60).sort((a, b) => a.d < b.d ? -1 : 1)[0];
-  const w = wealth(), wOld = wealthAt(lastDay(addM(now, -1))), dW = r2(w - wOld);
+  const w = wealth(), mp = monState(ym > now ? now : ym);
   return `<div class="hero"><div class="head">${monthBtn()}<a class="icb" href="#/umsaetze" aria-label="Umsätze durchsuchen" style="margin-right:-10px">${ic('find')}</a></div>
   <div class="stack" style="gap:4px"><h1>${cur ? 'Frei bis Monatsende' : past ? 'Übrig im ' + ymName(ym) : 'Voraussichtlich frei'}</h1><div class="huge">${eur(free)}</div><div class="s">${hint}</div></div>
   <div class="stack"><div class="bar3" role="img" aria-label="${eur(exp)} ausgegeben, ${inv ? eur(inv) + ' investiert, ' : ''}${eur(plan)} geplant, ${eur(Math.max(0, free))} frei">${[[exp, '#7FB8B2'], [inv, '#D9E8E5'], [plan, '#4E918E'], [Math.max(0, free), '#F2B134']].filter((x) => x[0] > 0).map(([v, c]) => `<i style="flex:${(v / base).toFixed(4)} 1 0;background:${c}"></i>`).join('') || '<i style="flex:1;background:#1F5A5A"></i>'}</div>
   <div class="leg" ${inv ? 'style="grid-template-columns:1fr 1fr"' : ''}><div><span class="dot" style="background:#7FB8B2"></span>Ausgegeben<b>${eur(exp)}</b></div>${inv ? `<div><span class="dot" style="background:#D9E8E5"></span>Investiert<b>${eur(inv)}</b></div>` : ''}<div><span class="dot" style="background:#4E918E"></span>Geplant<b>${eur(plan)}</b></div><div>Einnahmen<b>${eur(inc)}</b></div></div></div></div>
   <div class="pad" style="padding-top:24px;gap:26px">
   ${S.review ? `<button ${act('review')} class="card head" style="width:100%"><span class="t2"><span class="b">Daueraufträge kurz prüfen</span><span class="sm mut">Die alte App kannte kein Startjahr</span></span>${chev}</button>` : ''}
-  ${setInv ? `<button ${act('cat', { id: setInv.id })} class="card head" style="width:100%"><span class="t2"><span class="b">${esc(setInv.name)}: Konten wählen</span><span class="sm mut">Von welchem Konto wird investiert?</span></span>${chev}</button>` : ''}
+  ${mp.n ? `<button ${act('monat', { ym: ym > now ? now : ym })} class="card stack" style="width:100%;gap:10px"><span class="head"><span class="t2"><span class="b" style="font-size:17px">${ymName(ym > now ? now : ym)} erfassen</span><span class="sm mut">${mp.done === mp.n ? 'Alle ' + mp.n + ' Positionen eingetragen' : mp.done + ' von ' + mp.n + ' Positionen eingetragen'}</span></span>${chev}</span>${track(mp.done / mp.n * 100)}</button>` : ''}
   <section class="stack" style="gap:14px"><div class="head" style="min-height:0"><h2>Budgets</h2><a class="link" href="#/${buds.length ? 'uebersicht' : 'kategorien'}">${buds.length ? 'Alle anzeigen' : 'Festlegen'}</a></div>
   ${buds.map(({ g, v }) => { const o = v > g.budget; return `<div class="bud"><div><span class="b">${esc(g.label)}</span><span class="${o ? 'over b' : 'mut'}">${o ? eur(v - g.budget) + ' drüber' : 'noch ' + eur(g.budget - v)}</span></div>${track(v / g.budget * 100, o)}</div>`; }).join('') || '<p class="note">Lege pro Gruppe fest, wie viel du im Monat ausgeben willst. Dann siehst du hier, was noch übrig ist.</p>'}</section>
   ${next.length ? `<section><h2 style="margin-bottom:4px">Kommt noch</h2>${next.map((o) => `<button ${act(o.src === 'r' ? 'recOcc' : 'edit', { id: o.id, ym: o.ym })} class="row" style="min-height:50px"><span style="width:56px" class="sm mut">${dShort(o.date)}</span><span class="grow b">${esc(o.note || cat(o.cat).name)}</span><span class="amt ${o.type === 'inc' ? 'inc' : ''}">${o.type === 'inc' ? '+' : ''}${eur(mine(o))}</span></button>`).join('')}</section>` : ''}
   <a class="card head" href="#/gemeinsam">${S.settings.sharedOn ? `<span class="t2"><span class="sm mut">Gemeinsame Kosten</span><span style="font-size:22px;font-weight:700">${eur(total(sh, 'exp', 'shared'))}</span></span><span class="t2 r"><span class="b" style="font-size:15px">dein Anteil ${eur(total(sh, 'exp'))}</span><span class="sm ${bal < 0 ? 'over' : 'mut'}">${bal ? (bal > 0 ? 'du bekommst ' : 'du zahlst noch ') + eur(Math.abs(bal)) : 'alles ausgeglichen'}</span></span>` : `<span class="t2"><span class="b">Gemeinsame Finanzen einrichten</span><span class="sm mut">Gemeinschaftskonto, geteilte Kosten, Ferienwohnung</span></span>${chev}`}</a>
-  ${S.accounts.length ? `<a class="card head" href="#/konten"><span class="t2"><span class="sm mut">${S.accounts.some((a) => a.shared) ? 'Mein Vermögen' : 'Gesamtvermögen'}</span><span style="font-size:22px;font-weight:700">${eur(w)}</span></span><span class="t2 r"><span class="b ${dW < 0 ? 'over' : 'inc'}" style="font-size:15px">${eur(dW, true)}</span><span class="sm mut">seit ${ymName(addM(now, -1))}</span></span></a>` : ''}
+  ${S.accounts.length ? `<a class="card stack" style="gap:10px" href="#/vermoegen"><span class="head"><span class="t2"><span class="sm mut">${S.accounts.some((a) => a.shared) ? 'Mein Vermögen' : 'Gesamtvermögen'}</span><span style="font-size:22px;font-weight:700">${eur(w)}</span></span>${chev}</span><span class="cmp2">${cmps().slice(0, 2).map((c) => `<span class="t2"><span class="sm mut">zum ${c.l}</span>${delta(c)}</span>`).join('')}</span></a>` : ''}
   ${dl ? `<a class="head" href="#/vertraege" style="justify-content:flex-start;margin-top:-10px">${ic('clock', 22, 'color:var(--over)')}<span class="t2 grow"><span class="b">${esc(dl.c.type)} prüfen</span><span class="sm mut">${dl.c.notice ? 'Kündbar bis' : isDoc(dl.c) ? 'Läuft ab am' : 'Verlängert sich am'} ${dLong(dl.d)}</span></span>${chev}</a>` : ''}
   </div>`;
 };
@@ -655,7 +669,7 @@ R.uebersicht = () => {
   <div class="sm mut" style="display:flex;flex-wrap:wrap;gap:6px 20px"><span><span class="dot" style="background:var(--soft)"></span>Einnahmen ${eur(inc)}</span><span><span class="dot" style="background:var(--fill)"></span>Ausgaben ${eur(exp)}</span>${anyInv ? `<span><span class="dot" style="background:var(--accent)"></span>Investiert ${eur(inv)}</span>` : ''}</div>
   <section><h2>Ausgaben nach Gruppe</h2>${E.map(row).join('') || '<p class="empty">Keine Ausgaben in diesem Monat.</p>'}</section>
   ${inv ? `<section><h2>Investiert</h2>${S.cats.filter((c) => c.inv).sort(byO).map((c) => [c, total(L.filter((x) => x.cat === c.id), null, vw)]).filter((x) => x[1]).map(([c, x]) => `<button ${act('toCat', { id: c.id, ym: V.ym })} class="row"><span class="t2"><span class="b">${esc(c.name)}</span><span class="sm mut">${esc(invPath(c))}</span></span><span class="amt">${eur(x)}</span></button>`).join('')}</section>` : ''}
-  ${I.length ? `<section><h2>Einnahmen nach Gruppe</h2>${I.map(row).join('')}</section>` : ''}<a class="btn q" href="#/kategorien">Kategorien und Budgets bearbeiten</a></div>`;
+  ${I.length ? `<section><h2>Einnahmen nach Gruppe</h2>${I.map(row).join('')}</section>` : ''}${V.ym <= curYm() ? `<button ${act('monat', { ym: V.ym })} class="btn">${ymName(V.ym)} erfassen</button>` : ''}<a class="btn q" href="#/kategorien">Kategorien und Budgets bearbeiten</a></div>`;
 };
 
 R.jahr = () => {
@@ -712,25 +726,49 @@ R.mehr = () => {
   const dl = S.contracts.filter((c) => { const d = deadline(c); return d && d >= today() && daysTo(d) <= 60; }).length, ra = S.rec.filter((r) => recActive(r)), rs = ra.filter((r) => kind(r) === 'exp').reduce((s, r) => s + mine({ ...r, amt: perMonth(r) }), 0), bs = S.groups.filter((g) => g.budget);
   const bal = balance(), n = (k, a, b) => k + ' ' + (k === 1 ? a : b);
   return `<div class="pad"><h1>Mehr</h1>${sec('Geld und Verträge',
-    it('two', 'Gemeinsam', S.settings.sharedOn ? (bal ? (bal > 0 ? 'Du bekommst ' : 'Du zahlst noch ') + eur(Math.abs(bal)) : 'Alles ausgeglichen') : 'Noch nicht eingerichtet', 'gemeinsam', bal < 0) + it('wallet', 'Konten', S.accounts.length ? eur(wealth()) + ' in ' + n(S.accounts.length, 'Konto', 'Konten') : 'Noch keine Konten', 'konten') + it('doc', 'Verträge', dl ? n(dl, 'Frist läuft', 'Fristen laufen') + ' bald ab' : n(S.contracts.length, 'Eintrag', 'Einträge'), 'vertraege', dl) + it('tag', 'Cashback', n(new Set(S.cashback.map((c) => c.shop)).size, 'Shop', 'Shops') + ' gespeichert', 'cashback'))}
+    it('bars', 'Vermögen', S.accounts.length ? 'Veränderung zum Vormonat und Vorjahr' : 'Noch keine Konten', 'vermoegen') + it('two', 'Gemeinsam', S.settings.sharedOn ? (bal ? (bal > 0 ? 'Du bekommst ' : 'Du zahlst noch ') + eur(Math.abs(bal)) : 'Alles ausgeglichen') : 'Noch nicht eingerichtet', 'gemeinsam', bal < 0) + it('wallet', 'Konten', S.accounts.length ? eur(wealth()) + ' in ' + n(S.accounts.filter((a) => !a.off).length, 'Konto', 'Konten') : 'Noch keine Konten', 'konten') + it('doc', 'Verträge', dl ? n(dl, 'Frist läuft', 'Fristen laufen') + ' bald ab' : n(S.contracts.length, 'Eintrag', 'Einträge'), 'vertraege', dl) + it('tag', 'Cashback', n(new Set(S.cashback.map((c) => c.shop)).size, 'Shop', 'Shops') + ' gespeichert', 'cashback'))}
   ${sec('Planung', it('rep', 'Daueraufträge', ra.length ? `${ra.length} aktiv, ${eur0(rs)} € im Monat` : 'Noch keine', 'dauer') + it('bars', 'Kategorien und Budgets', bs.length ? n(bs.length, 'Budget', 'Budgets') + ', ' + eur0(bs.reduce((s, g) => s + g.budget, 0)) + ' € im Monat' : 'Noch kein Budget', 'kategorien'))}
   ${sec('App', it('cloud', 'Sicherung', !C.on ? 'Nur auf diesem Gerät' : C.err ? 'Cloud-Abgleich gestört' : C.at ? 'Zuletzt ' + when(C.at) : 'Wartet auf den ersten Abgleich', 'sicherung', C.on && C.err) + `<button ${act('pinSheet')} class="row" style="min-height:70px">${ic('lock', 24, 'color:var(--fill)')}<span class="t2 grow"><span class="b" style="font-size:17px">PIN-Sperre</span><span class="sm mut">${pin ? 'An, ' + AFTER.find((x) => x[0] === pin.after)[1].replace(/^./, (x) => x.toLowerCase()) : 'Aus'}</span></span>${chev}</button><button ${act('theme')} class="row" style="min-height:70px">${ic('moon', 24, 'color:var(--fill)')}<span class="t2 grow"><span class="b" style="font-size:17px">Darstellung</span><span class="sm mut">${{ light: 'Hell', dark: 'Dunkel' }[theme] || 'Wie im System'}</span></span>${chev}</button>`)}</div>`;
 };
 const when = (t) => { const d = new Date(t), s = ymd(d); return (s === today() ? 'heute' : 'am ' + dLong(s)) + ' um ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 
-R.konten = () => {
-  const M = Array.from({ length: 12 }, (_, i) => addM(curYm(), i - 11)), W = M.map((m, i) => i === 11 ? wealth() : wealthAt(lastDay(m)));
-  const f = W.findIndex((v) => v !== 0), pts = W.slice(Math.max(0, f)), ms = M.slice(Math.max(0, f)), lo = Math.min(...pts), hi = Math.max(...pts), rg = hi - lo || 1;
-  const X = (i) => pts.length > 1 ? i * 350 / (pts.length - 1) : 350, Y = (v) => 128 - (v - lo) / rg * 112, line = pts.map((v, i) => X(i).toFixed(1) + ',' + Y(v).toFixed(1)).join(' '), d = r2(pts[pts.length - 1] - pts[0]);
-  const tot = S.accounts.reduce((s, a) => s + Math.max(0, accMine(a)), 0), any = S.accounts.some((a) => a.shared);
-  return `<div class="pad" style="gap:14px">${back()}<div class="head"><h1>Konten</h1>${add('accNew', 'Konto hinzufügen')}</div>
-  ${S.accounts.length ? `<div class="t2"><span class="mut" style="font-size:15px">${any ? 'Mein Vermögen, Gemeinsames anteilig' : 'Gesamtvermögen'}</span><span class="huge" style="font-size:40px">${eur(wealth())}</span>${pts.length > 1 ? `<span class="b ${d < 0 ? 'over' : 'inc'}" style="font-size:15px">${eur(d, true)} seit ${ymFull(ms[0])}</span>` : ''}</div>
-  ${pts.length > 1 ? `<div><svg viewBox="0 0 356 140" width="100%" role="img" aria-label="Verlauf von ${eur(pts[0])} auf ${eur(pts[pts.length - 1])}"><polygon points="0,140 ${line} 350,140" fill="var(--fill)" fill-opacity=".12"/><polyline points="${line}" fill="none" stroke="var(--fill)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><circle cx="350" cy="${Y(pts[pts.length - 1]).toFixed(1)}" r="5.500" fill="var(--accent)"/></svg><div class="head sm mut" style="min-height:0;padding-top:6px"><span>${ymName(ms[0], 1)}</span><span>${ymName(ms[ms.length - 1], 1)}</span></div></div>` : ''}` : '<p class="empty">Lege dein erstes Konto an. Danach trägst du nur noch den aktuellen Stand ein.</p>'}
-  ${S.accGroups.slice().sort(byO).map((g) => { const A = S.accounts.filter((a) => a.grp === g.id).sort(byO), s = A.reduce((x, a) => x + accMine(a), 0); return `<section class="card" style="padding:4px 18px"><div class="head"><button ${act('accGroup', { id: g.id })} class="b" style="font-size:17px;min-height:44px">${esc(g.label)}</button><span class="sm mut">${A.length > 1 ? eur(s) + (tot > 0 ? ', ' : '') : ''}${tot > 0 && s > 0 ? Math.round(s / tot * 100) + ' %' : ''}</span></div>${A.map((a) => { const h = a.hist[a.hist.length - 1], mv = moved(a), days = h ? Math.floor((Date.now() - h.t) / 864e5) : 0; return `<button ${act('acc', { id: a.id })} class="row"><span class="t2"><span class="b">${esc(a.name)}</span><span class="sm ${days > 30 && !mv ? 'over' : 'mut'}">${a.shared ? 'Gemeinsam, dein Anteil ' + eur(accMine(a)) : mv ? 'Umbuchung ' + eur(mv, true) + ' seit ' + dShort(ymd(new Date(h.t))) : days > 30 ? 'Seit ' + days + ' Tagen nicht aktualisiert' : h ? 'Stand ' + (ymd(new Date(h.t)) === today() ? 'von heute' : 'vom ' + dLong(ymd(new Date(h.t)))) : ''}</span></span><span class="amt" style="font-size:17px">${eur(live(a))}</span></button>`; }).join('') || '<p class="sm mut" style="padding:0 0 14px">Noch kein Konto in dieser Gruppe</p>'}</section>`; }).join('')}
-  <button ${act('accGroup')} class="btn q">Gruppe hinzufügen</button></div>`;
+/* ---------- Vermögensentwicklung ---------- */
+const pct = (n, base) => base > 0 ? (n < 0 ? '−' : n > 0 ? '+' : '') + Math.abs(n / base * 100).toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' %' : '';
+const dFull = (d) => dShort(d) + ' ' + d.slice(0, 4);
+function cmps() {
+  const t = pdate(today()), y = t.getFullYear(), since = V.since || firstBal() || today();
+  return [['pm', 'Vormonat', lastDay(addM(curYm(), -1))], ['py', 'Vorjahr', ymd(new Date(y - 1, t.getMonth(), t.getDate()))], ['ys', 'Jahresbeginn', (y - 1) + '-12-31'], ['si', 'eigenen Datum', since]].map(([k, l, d]) => { const v = wealthOn(d); return { k, l, d, v, n: v === null ? null : r2(wealth() - v) }; });
+}
+const delta = (c, big) => c.n === null ? '<span class="mut b">Kein Stand</span>' : !c.n ? `<span class="b mut" ${big ? 'style="font-size:19px"' : ''}>Keine</span>` : `<span class="b ${c.n < 0 ? 'over' : 'inc'}" ${big ? 'style="font-size:19px"' : ''}>${eur(c.n, true)}</span>${pct(c.n, c.v) ? `<span class="sm mut">${pct(c.n, c.v)}</span>` : ''}`;
+function wealthChart() {
+  const M = Array.from({ length: 13 }, (_, i) => addM(curYm(), i - 12)).map((m) => ({ m, v: m === curYm() ? wealth() : wealthOn(lastDay(m)) })).filter((x) => x.v !== null), p = M.map((x) => x.v); if (p.length < 2) return '';
+  const lo = Math.min(...p), hi = Math.max(...p), rg = hi - lo || 1, X = (i) => i * 350 / (p.length - 1), Y = (v) => 128 - (v - lo) / rg * 112, line = p.map((v, i) => X(i).toFixed(1) + ',' + Y(v).toFixed(1)).join(' ');
+  return `<div><svg viewBox="0 0 356 140" width="100%" role="img" aria-label="Verlauf von ${eur(p[0])} auf ${eur(p[p.length - 1])}"><polygon points="0,140 ${line} 350,140" fill="var(--fill)" fill-opacity=".12"/><polyline points="${line}" fill="none" stroke="var(--fill)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><circle cx="350" cy="${Y(p[p.length - 1]).toFixed(1)}" r="5.500" fill="var(--accent)"/></svg><div class="head sm mut" style="min-height:0;padding-top:6px"><span>${ymName(M[0].m, 1)} ${M[0].m.slice(0, 4)}</span><span>${ymName(curYm(), 1)} ${curYm().slice(0, 4)}</span></div></div>`;
+}
+R.vermoegen = () => {
+  if (!S.accounts.length) return `<div class="pad">${back('konten', 'Konten')}<h1>Vermögen</h1><p class="empty">Lege zuerst unter „Konten“ dein erstes Konto an.</p></div>`;
+  const C = cmps(), c = C.find((x) => x.k === (V.cmp || 'pm')), known = c.v !== null && c.d >= firstBal(), any = S.accounts.some((a) => a.shared);
+  const G = known ? S.accGroups.slice().sort(byO).map((g) => { const A = S.accounts.filter((a) => a.grp === g.id), a = r2(A.reduce((x, y) => x + accMine(y, balAt(y, c.d) ?? 0), 0)), b = r2(A.reduce((x, y) => x + accMine(y), 0)); return { l: g.label, a, b, d: r2(b - a) }; }).filter((x) => x.a || x.b) : [];
+  const M = []; for (let i = 0; i < 12; i++) { const m = addM(curYm(), -i), v = i ? wealthOn(lastDay(m)) : wealth(), o = wealthOn(lastDay(addM(m, -1))); if (v === null || o === null) break; M.push({ m, v, d: r2(v - o) }); } const mx = Math.max(1, ...M.map((x) => Math.abs(x.d)));
+  return `<div class="pad" style="gap:20px">${back('konten', 'Konten')}<div class="t2"><h1>Vermögen</h1><span class="huge" style="font-size:40px;padding-top:6px">${eur(wealth())}</span>${any ? '<span class="sm mut">Gemeinsames zählt anteilig</span>' : ''}</div>
+  <section class="stack"><h2>Veränderung</h2><div class="tiles">${C.map((x) => `<button ${act('cmp', { k: x.k })} class="card t2" aria-pressed="${x.k === c.k}"><span class="b sm">${x.k === 'si' ? 'Seit ' + dFull(x.d) : 'Zum ' + x.l}</span>${delta(x, true)}<span class="sm mut">${x.k === 'si' ? 'Eigenes Datum' : 'seit ' + dFull(x.d)}</span></button>`).join('')}</div>
+  <div class="two">${c.k === 'si' ? `<button ${act('sinceSet')} class="btn q">Datum ändern</button>` : ''}${c.v === null || !known ? `<button ${act('mark', { d: c.d })} class="btn q">Vermögen vom ${dFull(c.d)} ${c.v === null ? 'nachtragen' : 'ändern'}</button>` : ''}</div>
+  ${c.v === null ? `<p class="note">Dein erster Kontostand ist vom ${dFull(firstBal())}. Für frühere Vergleiche trägst du dein damaliges Gesamtvermögen einmal nach.</p>` : G.length ? `<div class="card"><table class="mini"><thead><tr><th scope="col">Gruppe</th><th scope="col">${dShort(c.d)}</th><th scope="col">Jetzt</th><th scope="col">Änderung</th></tr></thead><tbody>${G.map((g) => `<tr><th scope="row">${esc(g.l)}</th><td>${eur0(g.a)}</td><td>${eur0(g.b)}</td><td class="${g.d < 0 ? 'over' : g.d ? 'inc' : 'mut'}">${g.d > 0 ? '+' : ''}${eur0(g.d)}</td></tr>`).join('')}<tr class="tot"><th scope="row">Gesamt</th><td>${eur0(c.v)}</td><td>${eur0(wealth())}</td><td class="${c.n < 0 ? 'over' : c.n ? 'inc' : 'mut'}">${c.n > 0 ? '+' : ''}${eur0(c.n)}</td></tr></tbody></table></div>` : ''}</section>
+  ${wealthChart()}
+  ${M.length ? `<section><h2>Monat für Monat</h2>${M.map((x) => `<div class="row" style="min-height:50px"><span style="width:92px" class="sm">${ymName(x.m, 1)} ${x.m.slice(0, 4)}</span><span class="grow"><span class="mbar"><i style="${x.d ? '' : 'display:none;'}width:${Math.abs(x.d) / mx * 100}%;background:var(${x.d < 0 ? '--over' : '--fill'})"></i></span></span><span class="t2 r"><span class="b ${x.d < 0 ? 'over' : x.d ? 'inc' : 'mut'}">${eur(x.d, true)}</span><span class="sm mut">${eur(x.v)}</span></span></div>`).join('')}</section>` : ''}
+  <p class="note">Grundlage sind die Kontostände, die du einträgst. Monate ohne neuen Stand zeigen keine Veränderung.</p></div>`;
 };
 
-const isDoc = (c) => /ausweis|pass\b|führerschein/i.test(c.group + ' ' + c.type);
+R.konten = () => {
+  const tot = S.accounts.reduce((s, a) => s + Math.max(0, accMine(a)), 0), any = S.accounts.some((a) => a.shared), off = S.accounts.filter((a) => a.off);
+  return `<div class="pad" style="gap:14px">${back()}<div class="head"><h1>Konten</h1>${add('accNew', 'Konto hinzufügen')}</div>
+  ${S.accounts.length ? `<div class="t2"><span class="mut" style="font-size:15px">${any ? 'Mein Vermögen, Gemeinsames anteilig' : 'Gesamtvermögen'}</span><span class="huge" style="font-size:40px">${eur(wealth())}</span></div>
+  <a class="card stack" style="gap:10px" href="#/vermoegen"><span class="head" style="min-height:0"><span class="b">Vermögensentwicklung</span>${chev}</span><span class="cmp2">${cmps().slice(0, 2).map((c) => `<span class="t2"><span class="sm mut">zum ${c.l}</span>${delta(c)}</span>`).join('')}</span></a>
+  <div class="two"><button ${act('accAll')} class="btn">Alle Stände aktualisieren</button><button ${act('accHide')} class="btn q">Konten ausblenden</button></div>` : '<p class="empty">Lege dein erstes Konto an. Danach trägst du nur noch den aktuellen Stand ein.</p>'}
+  ${S.accGroups.slice().sort(byO).map((g) => { const A = S.accounts.filter((a) => a.grp === g.id && (!a.off || V.showOff)).sort(byO), hid = off.filter((a) => a.grp === g.id).length, s = A.reduce((x, a) => x + accMine(a), 0); return `<section class="card" style="padding:4px 18px"><div class="head"><button ${act('accGroup', { id: g.id })} class="b" style="font-size:17px;min-height:44px">${esc(g.label)}</button><span class="sm mut">${A.length > 1 ? eur(s) + (tot > 0 ? ', ' : '') : ''}${tot > 0 && s > 0 ? Math.round(s / tot * 100) + ' %' : ''}</span></div>${A.map((a) => { const h = a.hist[a.hist.length - 1], mv = moved(a), days = h ? Math.floor((Date.now() - h.t) / 864e5) : 0; return `<button ${act('acc', { id: a.id })} class="row"><span class="t2"><span class="b">${esc(a.name)}</span><span class="sm ${days > 30 && !mv && !a.off ? 'over' : 'mut'}">${a.off ? 'Inaktiv' : a.shared ? 'Gemeinsam, dein Anteil ' + eur(accMine(a)) : mv ? 'Umbuchung ' + eur(mv, true) + ' seit ' + dShort(ymd(new Date(h.t))) : days > 30 ? 'Seit ' + days + ' Tagen nicht aktualisiert' : h ? 'Stand ' + (ymd(new Date(h.t)) === today() ? 'von heute' : 'vom ' + dLong(ymd(new Date(h.t)))) : ''}</span></span><span class="amt" style="font-size:17px">${eur(live(a))}</span></button>`; }).join('') || `<p class="sm mut" style="padding:0 0 14px">${hid ? (hid === 1 ? 'Ein Konto ist' : hid + ' Konten sind') + ' ausgeblendet' : 'Noch kein Konto in dieser Gruppe'}</p>`}</section>`; }).join('')}
+  ${off.length ? `<button ${act('showOff')} class="btn q">${V.showOff ? 'Inaktive Konten ausblenden' : off.length === 1 ? 'Ein inaktives Konto anzeigen' : off.length + ' inaktive Konten anzeigen'}</button>` : ''}<button ${act('accGroup')} class="btn q">Gruppe hinzufügen</button></div>`;
+};
+
 const secret = (v) => /[!#$%&?*]/.test(v);
 const conNums = (c) => [[c.account, /^[A-Z]{2}\d{2}[\dA-Z ]{10,}$/i.test(c.account || '') ? 'IBAN' : 'Konto'], [c.number, isDoc(c) ? (/pass\b/i.test(c.type) ? 'Passnummer' : 'Ausweisnummer') : 'Nummer']].filter((x) => x[0]);
 const conImgs = (c) => c ? c.imgs || (c.img ? [c.id] : []) : [];
@@ -739,12 +777,12 @@ const conMonthly = (c) => c.cost ? c.cost / FREQ[c.freq || 'monthly'][1] : 0;
 R.vertraege = () => {
   const A = S.contracts.filter((c) => !c.canceled), K = S.contracts.filter((c) => c.canceled), sum = A.reduce((s, c) => s + conMonthly(c), 0);
   const soon = A.map((c) => ({ c, d: deadline(c) })).filter((x) => x.d && x.d >= today() && daysTo(x.d) <= 90).sort((a, b) => a.d < b.d ? -1 : 1), top = soon[0];
-  const row = (c) => { const d = deadline(c), old = d && d < today(); const N = conNums(c), pn = conImgs(c).length; return `<div class="con"><button ${act('con', { id: c.id })} class="row"><span class="t2"><span class="b" style="display:flex;gap:7px;align-items:center">${esc(c.type)}${pn ? `<span class="mut sm" style="display:inline-flex;gap:3px;align-items:center">${ic('pic', 17)}<span class="vh">Bilder: </span>${pn}</span>` : ''}</span>${c.provider ? `<span class="sm mut">${esc(c.provider)}</span>` : ''}</span><span class="t2 r">${c.cost ? `<span class="b">${eur(c.cost)}</span>` : ''}${d || c.end ? `<span class="sm ${old || (d && daysTo(d) <= 60) ? 'over' : 'mut'}">${old ? 'abgelaufen ' : c.notice && !c.canceled ? 'kündbar bis ' : 'bis '}${dShort(d || c.end)} ${(d || c.end).slice(0, 4)}</span>` : ''}</span></button>${N.length ? `<div class="cps">${N.map(([v, l]) => copyChip(v, l)).join('')}</div>` : ''}</div>`; };
+  const row = (c) => { const info = dk(c) === 'info' && !c.notice, d = deadline(c), old = d && d < today(); const N = conNums(c), pn = conImgs(c).length; return `<div class="con"><button ${act('con', { id: c.id })} class="row"><span class="t2"><span class="b" style="display:flex;gap:7px;align-items:center">${esc(c.type)}${pn ? `<span class="mut sm" style="display:inline-flex;gap:3px;align-items:center">${ic('pic', 17)}<span class="vh">Bilder: </span>${pn}</span>` : ''}</span>${c.provider ? `<span class="sm mut">${esc(c.provider)}</span>` : ''}</span><span class="t2 r">${c.cost ? `<span class="b">${eur(c.cost)}</span>` : ''}${d || c.end ? `<span class="sm ${old || (d && daysTo(d) <= 60) ? 'over' : 'mut'}">${info ? '' : old ? 'abgelaufen ' : c.notice && !c.canceled ? 'kündbar bis ' : 'bis '}${dShort(d || c.end)} ${(d || c.end).slice(0, 4)}</span>` : ''}</span></button>${N.length ? `<div class="cps">${N.map(([v, l]) => copyChip(v, l)).join('')}</div>` : ''}</div>`; };
   const gs = [...new Set(A.map((c) => c.group))].sort((a, b) => a.localeCompare(b, 'de'));
   return `<div class="pad">${back()}<div class="stack" style="gap:4px"><div class="head"><h1>Verträge</h1>${add('conNew', 'Eintrag hinzufügen')}</div>${A.length ? `<div class="mut">${A.length} ${A.length === 1 ? 'aktiver Eintrag' : 'aktive Einträge'}${sum ? ', zusammen ' + eur(sum) + ' im Monat' : ''}</div>` : ''}</div>
   ${top ? `<section style="background:var(--hero);color:#FFF;border-radius:20px;padding:20px" class="stack"><div class="head" style="align-items:flex-start"><div class="t2"><h2 style="font-size:21px">${esc(top.c.type)}</h2><span style="color:var(--hero2);font-size:15px">${esc([top.c.provider, top.c.cost ? eur(top.c.cost) + ' ' + FREQ[top.c.freq][0].toLowerCase() : ''].filter(Boolean).join(', '))}</span></div><div class="r" style="white-space:nowrap"><div style="font-size:28px;line-height:1;font-weight:700;color:#F2B134">${daysTo(top.d)} ${daysTo(top.d) === 1 ? 'Tag' : 'Tage'}</div><div style="margin-top:5px;font-size:14px;color:var(--hero2)">bis ${dLong(top.d)}</div></div></div><p style="font-size:15px;color:var(--hero2)">${isDoc(top.c) ? 'Dann läuft das Dokument ab.' : top.c.notice ? 'So lange kannst du noch kündigen.' + (top.c.end ? ' Sonst verlängert sich der Vertrag am ' + dLong(top.c.end) + '.' : '') : 'Dann verlängert sich der Vertrag. Trage die Kündigungsfrist ein, damit du rechtzeitig erinnert wirst.'}</p><div class="two">${isDoc(top.c) ? '' : `<button ${act('conCancel', { id: top.c.id })} class="btn">Ist gekündigt</button>`}<button ${act('con', { id: top.c.id })} class="btn q" style="color:#FFF;border-color:#5E9591">Ansehen</button></div></section>` : ''}
   ${gs.map((g) => `<section><h2>${esc(g)}</h2>${A.filter((c) => c.group === g).sort(byO).map(row).join('')}</section>`).join('')}
-  ${K.length ? `<section><h2 class="mut">Gekündigt</h2>${K.map(row).join('')}</section>` : ''}${S.contracts.length ? '' : '<p class="empty">Speichere hier Verträge, Versicherungen und wichtige Nummern. Vor Fristen erinnert dich die Startseite.</p>'}</div>`;
+  ${K.length ? `<section><div class="head"><h2 class="mut">Gekündigt (${K.length})</h2><button ${act('showCan')} class="link">${S.settings.showCan ? 'Ausblenden' : 'Anzeigen'}</button></div>${S.settings.showCan ? K.map(row).join('') : ''}</section>` : ''}${S.contracts.length ? '' : '<p class="empty">Speichere hier Verträge, Versicherungen und wichtige Nummern. Vor Fristen erinnert dich die Startseite.</p>'}</div>`;
 };
 
 const rateNum = (r) => { const m = String(r).replace(',', '.').match(/[\d.]+/); return m ? parseFloat(m[0]) : -1; };
@@ -755,9 +793,16 @@ function cbList() {
 }
 R.cashback = () => `<div class="pad">${back()}<div class="head"><h1>Cashback</h1>${add('cbNew', 'Rabatt eintragen')}</div><div class="srch">${ic('find', 20)}<input class="inp" type="search" data-i="cbq" aria-label="Shop suchen" placeholder="Wo kaufst du ein?" value="${esc(V.cbq)}"></div><div id="cbl" class="stack">${cbList()}</div><a class="btn q" href="https://kolateeprojects.gitlab.io/cashback_optimizer/" target="_blank" rel="noopener">Cashback-Optimizer öffnen</a></div>`;
 
+const nextStep = (r) => { const x = (r.steps || []).filter((x) => x.from > curYm()).sort((a, b) => a.from < b.from ? -1 : 1)[0]; return x ? 'ab ' + ymFull(x.from) + ' ' + eur(x.amt) : ''; };
+/* Alle Beträge eines Dauerauftrags als Zeitachse: Grundbetrag, dauerhafte Änderungen, Ausnahmen (zusammenhängende Monate gebündelt) */
+function recLine(r) {
+  const st = FREQ[r.freq][1], L = [{ from: r.start.slice(0, 7), amt: r.amt }, ...(r.steps || []).map((x) => ({ ...x, step: true }))], ks = Object.keys(r.over || {}).sort(); let g = null;
+  ks.forEach((k) => { if (diffM(r.start.slice(0, 7), k) < 0 || r.over[k] === amtAt(r, k)) return; if (g && g.amt === r.over[k] && diffM(g.to, k) === st) g.to = k; else L.push(g = { from: k, to: k, amt: r.over[k], over: true }); });
+  return L.sort((a, b) => a.from < b.from ? 1 : a.from > b.from ? -1 : a.over ? -1 : 1);
+}
 R.dauer = () => {
-  const row = (r) => `<button ${act('rec', { id: r.id })} class="row"><span class="t2"><span class="b">${esc(r.note || cat(r.cat).name)}</span><span class="sm mut">${esc([r.note ? cat(r.cat).name : '', kind(r) === 'inv' ? invPath(cat(r.cat)) : '', FREQ[r.freq][0] + ' am ' + (r.day || +r.start.slice(8)) + '.', r.scope === 'shared' ? 'gemeinsam, gesamt ' + eur(r.amt) : '', r.end ? 'bis ' + dShort(r.end) + ' ' + r.end.slice(0, 4) : r.start > today() ? 'ab ' + dLong(r.start) : ''].filter(Boolean).join(', '))}</span></span><span class="amt ${r.type === 'inc' ? 'inc' : ''}">${r.type === 'inc' ? '+' : ''}${eur(mine(r))}</span></button>`;
-  const a = S.rec.filter(recActive).sort((x, y) => mine(y) - mine(x)), o = S.rec.filter((r) => !recActive(r)), I = a.filter((r) => r.type === 'inc'), E = a.filter((r) => kind(r) === 'exp'), W = a.filter((r) => kind(r) === 'inv'), m = (l) => l.reduce((s, r) => s + mine({ ...r, amt: perMonth(r) }), 0);
+  const row = (r) => `<button ${act('recView', { id: r.id })} class="row"><span class="t2"><span class="b">${esc(r.note || cat(r.cat).name)}</span><span class="sm mut">${esc([r.note ? cat(r.cat).name : '', kind(r) === 'inv' ? invPath(cat(r.cat)) : '', FREQ[r.freq][0] + ' am ' + (r.day || +r.start.slice(8)) + '.', r.scope === 'shared' ? 'gemeinsam, gesamt ' + eur(nowAmt(r)) : '', nextStep(r), r.end ? 'bis ' + dShort(r.end) + ' ' + r.end.slice(0, 4) : r.start > today() ? 'ab ' + dLong(r.start) : ''].filter(Boolean).join(', '))}</span></span><span class="amt ${r.type === 'inc' ? 'inc' : ''}">${r.type === 'inc' ? '+' : ''}${eur(mine({ ...r, amt: nowAmt(r) }))}</span></button>`;
+  const a = S.rec.filter(recActive).sort((x, y) => nowAmt(y) - nowAmt(x)), o = S.rec.filter((r) => !recActive(r)), I = a.filter((r) => r.type === 'inc'), E = a.filter((r) => kind(r) === 'exp'), W = a.filter((r) => kind(r) === 'inv'), m = (l) => l.reduce((s, r) => s + mine({ ...r, amt: perMonth(r) }), 0);
   return `<div class="pad">${back()}<div class="head"><h1>Daueraufträge</h1>${add('recNew', 'Dauerauftrag hinzufügen')}</div>${E.length ? `<section><div class="head"><h2>Ausgaben</h2><span class="mut sm">${eur(m(E))} im Monat</span></div>${E.map(row).join('')}</section>` : ''}${W.length ? `<section><div class="head"><h2>Investitionen</h2><span class="mut sm">${eur(m(W))} im Monat</span></div>${W.map(row).join('')}</section>` : ''}${I.length ? `<section><div class="head"><h2>Einnahmen</h2><span class="mut sm">${eur(m(I))} im Monat</span></div>${I.map(row).join('')}</section>` : ''}${o.length ? `<section><h2 class="mut">Beendet</h2>${o.map(row).join('')}</section>` : ''}${S.rec.length ? '' : '<p class="empty">Trage Miete, Gehalt oder Abos einmal ein. Sie erscheinen dann jeden Monat von selbst.</p>'}</div>`;
 };
 
@@ -813,7 +858,9 @@ function key(k) {
   if (k === 'del') r = r.slice(0, -1); else if (k === ',') r = r.includes(',') ? r : (r || '0') + ','; else if (r.includes(',') ? r.split(',')[1].length < 2 : r.length < 7) r = r === '0' ? k : r + k;
   F.raw = r; drawAmt();
 }
-function saveForm() {
+/* Neuer Betrag ab einem Monat, frühere Monate bleiben unverändert */
+function stepTo(r, ym, v) { const over = { ...r.over }; delete over[ym]; return ym <= r.start.slice(0, 7) ? { ...r, amt: v, over } : { ...r, over, steps: [...(r.steps || []).filter((x) => x.from !== ym), { from: ym, amt: v }] }; }
+async function saveForm() {
   pull(); const amt = parseAmt(F.raw);
   if (!(amt > 0)) return toast('Gib einen Betrag ein.');
   if (!find('cats', F.cat)) return toast('Wähle eine Kategorie.');
@@ -822,8 +869,10 @@ function saveForm() {
   const base = { cat: F.cat, type: F.type, amt, note: F.note, scope: F.scope, paid: F.paid };
   if (F.freq) {
     if (F.end && F.end < F.date) return toast('Das Ende liegt vor der ersten Buchung.');
-    const old = F.id && find('rec', F.id);
-    put('rec', { ...(old || { id: uid(), over: {} }), ...base, freq: F.freq, start: F.date, day: old && old.start === F.date ? old.day : +F.date.slice(8), end: F.end || '' });
+    const old = F.id && find('rec', F.id); let am = { amt, steps: [] };
+    if (old && amt === nowAmt(old)) am = { amt: old.amt, steps: old.steps || [] };
+    else if (old && old.start.slice(0, 7) < curYm()) { const w = await ask('Ab wann gilt ' + eur(amt) + '?', 'Bisher waren es ' + eur(nowAmt(old)) + '. Für einen anderen Zeitraum tippe in der Liste der Daueraufträge auf den Eintrag.', [['Ab ' + ymName(curYm()), 'now'], ['Auch rückwirkend für alle Monate', 'all', 'q']]); if (!w) return; if (w === 'now') { const x = stepTo(old, curYm(), amt); am = { amt: x.amt, steps: x.steps || [], over: x.over }; } }
+    put('rec', { ...(old || { id: uid(), over: {} }), ...base, ...am, freq: F.freq, start: F.date, day: old && old.start === F.date ? old.day : +F.date.slice(8), end: F.end || '' });
   } else { put('entries', { ...(F.id ? find('entries', F.id) : { id: uid() }), ...base, date: F.date }); if (V.route === 'start' || V.route === 'umsaetze') V.ym = F.date.slice(0, 7); }
   const f = F; close(); commit(); toast(f.id ? 'Gespeichert' : eur(amt) + ' bei ' + cat(f.cat).name + ' gespeichert');
 }
@@ -878,6 +927,35 @@ const firstYm = (y) => y === curYm().slice(0, 4) ? curYm() : y + '-01';
 const showRow = (id, y) => { V.keep.add(id); const c = find('cats', id); V.keep.add(c.g); commit(); editCell(id, firstYm(y)); };
 const colCats = () => ['inc', 'exp', 'inv'].map((t) => [t, groups(t === 'inv' ? 'exp' : t).flatMap((g) => catsOf(g.id)).filter((c) => t === 'inc' || !!c.inv === (t === 'inv'))]);
 
+/* ---------- Konten: Hilfen ---------- */
+const accGr = (fn) => S.accGroups.slice().sort(byO).map((g) => [g, S.accounts.filter((a) => a.grp === g.id && fn(a)).sort(byO)]).filter((x) => x[1].length);
+/* Inaktiv: Der Stand wird 0, der bisherige Verlauf bleibt für die Vermögensentwicklung erhalten */
+const closed = (a) => ({ ...a, off: true, bal: 0, hist: a.bal ? [...a.hist, { t: Date.now(), b: 0 }] : a.hist });
+const askOff = (l) => { const s = r2(l.reduce((x, a) => x + accMine(a), 0)); return ask(l.length === 1 ? 'Auf dem Konto ist noch Geld' : 'Auf den Konten ist noch Geld', `${l.map((a) => a.name + ' (' + eur(live(a)) + ')').join(', ')}. Beim Ausblenden wird der Stand auf 0 € gesetzt, dein Vermögen ändert sich um ${eur(-s, true)}. Trage das Geld vorher auf dem neuen Konto ein, wenn du es umgezogen hast.`, [['Auf 0 € setzen und ausblenden', 1]]); };
+
+/* ---------- Monatserfassung: Positionen mit wechselnden Beträgen ---------- */
+function autoVari() {
+  const m = {}, from = addM(curYm(), -11); S.entries.forEach((e) => { const k = e.date.slice(0, 7); if (k >= from) (m[e.cat] ||= new Set()).add(k); });
+  const rec = new Set(S.rec.filter(recActive).map((r) => r.cat)); return new Set(Object.keys(m).filter((id) => m[id].size > 1 && !rec.has(id)));
+}
+const variCats = () => { const a = autoVari(); return colCats().map(([t, l]) => [t, l.filter((c) => c.vari ?? a.has(c.id))]).filter((x) => x[1].length); };
+const monState = (ym) => { const l = variCats().flatMap((x) => x[1]), o = new Set(occ(ym).map((x) => x.cat)); return { n: l.length, done: l.filter((c) => o.has(c.id)).length }; };
+function drawMonat(ym) {
+  V.ret = null; const prev = addM(ym, -1), L = variCats(), st = monState(ym), sum = (id, m) => r2(cellItems(id, m).reduce((x, o) => x + o.amt, 0));
+  sheet('Monat erfassen', `<div class="head"><button ${act('monNav', { ym, d: -1 })} class="icb f" aria-label="Vorheriger Monat">${ic('left')}</button><div class="t2" style="text-align:center"><span class="b" style="font-size:19px">${ymFull(ym)}</span><span class="sm mut">${st.done} von ${st.n} eingetragen</span></div><button ${act('monNav', { ym, d: 1 })} class="icb f" aria-label="Nächster Monat" ${ym >= curYm() ? 'disabled style="opacity:.3"' : ''}>${ic('right')}</button></div>${track(st.n ? st.done / st.n * 100 : 0)}
+  ${L.map(([t, cs]) => `<section><h2>${{ inc: 'Einnahmen', exp: 'Ausgaben', inv: 'Investiert' }[t]}</h2>${cs.map((c) => { const v = sum(c.id, ym), p = sum(c.id, prev), sh = S.settings.sharedOn && c.shared; return `<div class="row" style="min-height:62px;padding:6px 0"><label class="t2 grow" for="k_${c.id}"><span class="b">${esc(c.name)}</span><span class="sm mut">${ymName(prev)}: ${p ? eur(p) : '–'}${sh ? ', voller Betrag' : ''}</span></label>${v ? `<button ${act('monCell', { id: c.id, ym })} class="chip has" aria-label="${esc(c.name)}: ${eur(v)} eingetragen, ansehen">${eur(v)}</button>` : ''}<input class="inp r" style="width:${v ? 92 : 122}px;min-height:44px" id="k_${c.id}" name="k_${c.id}" inputmode="decimal" autocomplete="off" placeholder="${v ? '+ dazu' : '0,00'}"></div>`; }).join('')}</section>`).join('') || '<p class="empty">Wähle zuerst die Positionen aus, die du jeden Monat von Hand einträgst.</p>'}
+  <div class="two"><button ${act('monSel', { ym })} class="btn q">Positionen auswählen</button><button ${act('monNew', { ym })} class="btn q">Andere Buchung</button></div><div class="foot"><button ${act('monSave', { ym })} data-last class="btn">Speichern</button></div>`);
+}
+/* Speichert die ausgefüllten Felder. false = ungültige Eingabe, null = nichts Neues, sonst die Schritte zum Rückgängigmachen */
+function monSave(ym) {
+  const f = form(), l = []; for (const k in f) if (k.startsWith('k_') && f[k]) { const v = parseAmt(f[k]); if (!(v > 0)) { $(`[name="${k}"]`, dlg()).focus(); toast(cat(k.slice(2)).name + ': Das ist kein gültiger Betrag.'); return false; } l.push([k.slice(2), v]); }
+  if (!l.length) return null; const u = l.map(([id, v]) => newItem(id, ym, v)); commit(); return u;
+}
+async function monPopup() {
+  if (!S || locked || pad1 || dlg().open || $('#ask').open) return; const c = curYm(), k = await kv.get('monPrompt'); if (k === c) return; await kv.set('monPrompt', c);
+  const p = addM(c, -1), m = monState(p); if (k && S.settings.monPop !== false && m.n && m.done < m.n && !dlg().open && !locked) drawMonat(p);
+}
+
 const A = {
   addRow: (d) => {
     const vis = new Set([...document.querySelectorAll('.y [data-a=cat]')].map((b) => b.dataset.id)), gs = groups(d.type), hid = gs.filter((g) => !d.g || g.id === d.g).flatMap((g) => catsOf(g.id)).filter((c) => !vis.has(c.id));
@@ -907,20 +985,21 @@ const A = {
     const m = d.ym, T = { inc: 'Einnahmen', exp: 'Ausgaben', inv: 'Investiert' };
     sheet(ymFull(m), `<button ${act('colPrev', d)} class="btn q">Leere Felder wie im ${ymName(addM(m, -1))} füllen</button>${colCats().filter((x) => x[1].length).map(([t, cs]) => `<section><h2>${T[t]}</h2>${cs.map((c) => { const l = cellItems(c.id, m), sh = l[0] ? l[0].scope === 'shared' : S.settings.sharedOn && c.shared, sub = [find('groups', c.g).label, l[0]?.src === 'r' && l.length === 1 ? 'Dauerauftrag' : '', sh ? 'voller Betrag' : ''].filter(Boolean).join(', '); return `<label class="row" style="min-height:56px;padding:5px 0"><span class="t2 grow"><span class="b">${esc(c.name)}</span><span class="sm mut">${esc(sub)}</span></span>${l.length > 1 ? `<button ${act('cell2', { id: c.id, ym: m })} class="chip" aria-label="${esc(c.name)}: ${l.length} Buchungen ansehen">${eur(l.reduce((x, o) => x + o.amt, 0))}</button>` : `<input class="inp r" style="width:122px;min-height:44px" name="k_${c.id}" inputmode="decimal" autocomplete="off" placeholder="–" value="${amtIn(l[0]?.amt)}">`}</label>`; }).join('')}</section>`).join('')}<div class="foot"><button ${act('colSave', d)} class="btn">${ymName(m)} speichern</button></div>`);
   },
-  cell2: (d) => cellSheet(d.id, d.ym),
+  cell2: (d) => { V.ret = null; cellSheet(d.id, d.ym); },
   colPrev: (d) => { let n = 0; const p = addM(d.ym, -1); dlg().querySelectorAll('[name^=k_]').forEach((i) => { const id = i.name.slice(2); if (i.value.trim() || cellItems(id, d.ym).length) return; const v = r2(cellItems(id, p).filter((o) => o.src === 'e').reduce((x, o) => x + o.amt, 0)); if (v) { i.value = amtIn(v); n++; } }); toast(n ? (n === 1 ? 'Ein Feld' : n + ' Felder') + ' gefüllt, noch nicht gespeichert' : 'Im ' + ymName(p) + ' steht nichts zum Übernehmen.'); },
   colSave: (d) => {
     const f = form(), ch = []; for (const k in f) if (k.startsWith('k_')) { const id = k.slice(2), v = f[k] ? parseAmt(f[k]) : 0; if (!(v >= 0)) { $(`[name="${k}"]`, dlg()).focus(); return toast(cat(id).name + ': Das ist keine gültige Zahl.'); } ch.push([id, v]); }
     const u = ch.map(([id, v]) => { const o = cellItems(id, d.ym)[0]; return o ? setItem(o, v) : v ? newItem(id, d.ym, v) : null; }).filter(Boolean); close(); if (!u.length) return;
     if (d.ym > curYm() && d.ym.slice(0, 4) === curYm().slice(0, 4)) V.plan = true; commit(); toast(ymFull(d.ym) + ' gespeichert', () => { u.forEach((x) => x()); commit(); });
   },
-  cell: (d) => cellInline(d.id, d.ym) ? editCell(d.id, d.ym) : cellSheet(d.id, d.ym),
+  cell: (d) => (V.ret = null, cellInline(d.id, d.ym) ? editCell(d.id, d.ym) : cellSheet(d.id, d.ym)),
   allCats: () => { V.allCats = !V.allCats; render(); },
   cellSave: (d) => {
     const f = form(), l = cellItems(d.id, d.ym), vs = l.map((o, i) => f['i' + i] ? parseAmt(f['i' + i]) : 0), n = f.nAmt ? parseAmt(f.nAmt) : 0;
     if (![...vs, n].every((v) => v >= 0)) return toast('Einer der Beträge ist keine gültige Zahl.'); if (n && !isYmd(f.nDate)) return toast('Wähle ein Datum.');
     const undo = l.map((o, i) => setItem(o, vs[i])); if (n) undo.push(newItem(d.id, d.ym, n, { date: f.nDate, note: f.nNote }));
     const U = undo.filter(Boolean); close(); if (U.length) { commit(); toast('Gespeichert', () => { U.forEach((u) => u()); commit(); }); }
+    if (V.ret) drawMonat(V.ret);
   },
   close, add: () => openForm(V.ym === curYm() || !['start', 'umsaetze', 'uebersicht'].includes(V.route) ? {} : { date: V.ym + '-01' }),
   key: (d) => key(d.k), fSave: saveForm,
@@ -930,20 +1009,28 @@ const A = {
   fScope: (d) => { pull(); F.scope = d.v; F.paid = d.v === 'shared' ? 'joint' : 'me'; drawForm(); },
   async fDel() { if (F.mode === 'rec') { if (await ask('Dauerauftrag löschen?', 'Er verschwindet auch aus allen vergangenen Monaten. Soll er nur nicht mehr laufen, trage stattdessen ein Datum für die letzte Buchung ein.', [['Überall löschen', 1, 'd']])) removeUndo('rec', F.id, 'Dauerauftrag gelöscht'); } else removeUndo('entries', F.id, 'Buchung gelöscht'); },
   edit: (d) => { const e = find('entries', d.id); if (e) openForm({ mode: 'edit', id: e.id, type: e.type, raw: amtIn(e.amt), cat: e.cat, date: e.date, note: e.note || '', scope: e.scope, paid: e.paid, fresh: true }); },
-  rec: (d) => { const r = find('rec', d.id); if (r) openForm({ mode: 'rec', id: r.id, type: r.type, raw: amtIn(r.amt), cat: r.cat, date: r.start, freq: r.freq, note: r.note || '', scope: r.scope, paid: r.paid, end: r.end || '', fresh: true }); },
+  rec: (d) => { const r = find('rec', d.id); if (r) openForm({ mode: 'rec', id: r.id, type: r.type, raw: amtIn(nowAmt(r)), cat: r.cat, date: r.start, freq: r.freq, note: r.note || '', scope: r.scope, paid: r.paid, end: r.end || '', fresh: true }); },
   recNew: () => openForm({ mode: 'rec', freq: 'monthly' }),
   recOcc: (d) => {
     const r = find('rec', d.id), o = r && recOcc(r, d.ym); if (!o) return; const m = ymName(d.ym);
-    sheet(r.note || cat(r.cat).name, `<p class="note">Dauerauftrag, ${FREQ[r.freq][0].toLowerCase()}. Fällig am ${dLong(o.date)}.${r.scope === 'shared' ? ' Gemeinsam, dein Anteil ' + eur(mine(o)) + '.' : ''}</p>${money(r.scope === 'shared' ? 'Gesamtbetrag in Euro' : 'Betrag in Euro', 'amt', o.amt)}<div class="stack" style="gap:8px"><button ${act('occOnly', d)} class="btn">Nur im ${m} ändern</button><button ${act('occFrom', d)} class="btn q">Ab ${m} ändern</button></div><div class="two"><button ${act('occSkip', d)} class="btn q">Im ${m} auslassen</button><button ${act('occEnd', d)} class="btn q">Ab ${m} beenden</button></div><button ${act('rec', { id: r.id })} class="btn d" style="color:var(--fill)">Alle Angaben bearbeiten</button>`);
+    sheet(r.note || cat(r.cat).name, `<p class="note">Dauerauftrag, ${FREQ[r.freq][0].toLowerCase()}. Fällig am ${dLong(o.date)}.${r.scope === 'shared' ? ' Gemeinsam, dein Anteil ' + eur(mine(o)) + '.' : ''}</p>${money(r.scope === 'shared' ? 'Gesamtbetrag in Euro' : 'Betrag in Euro', 'amt', o.amt)}<div class="stack" style="gap:8px"><button ${act('occOnly', d)} class="btn">Nur im ${m} ändern</button><button ${act('occFrom', d)} class="btn q">Ab ${m} auf Dauer ändern</button><button ${act('recView', d)} class="btn q">Für einen Zeitraum ändern</button></div><div class="two"><button ${act('occSkip', d)} class="btn q">Im ${m} auslassen</button><button ${act('occEnd', d)} class="btn q">Ab ${m} beenden</button></div><button ${act('rec', { id: r.id })} class="btn d" style="color:var(--fill)">Alle Angaben bearbeiten</button>`);
   },
   occOnly: (d) => { const v = parseAmt(form().amt), r = find('rec', d.id); if (!(v > 0)) return toast('Gib einen Betrag ein.'); put('rec', { ...r, over: { ...r.over, [d.ym]: v } }); close(); commit(); toast('Nur im ' + ymName(d.ym) + ' geändert'); },
-  occFrom: (d) => {
-    const v = parseAmt(form().amt), r = find('rec', d.id); if (!(v > 0)) return toast('Gib einen Betrag ein.');
-    const o = recOcc(r, d.ym), before = {}, after = {}; for (const k in r.over || {}) (k < d.ym ? before : after)[k] = r.over[k]; delete after[d.ym];
-    if (d.ym <= r.start.slice(0, 7)) put('rec', { ...r, amt: v, over: after });
-    else { put('rec', { ...r, end: lastDay(addM(d.ym, -1)), over: before }); put('rec', { ...r, id: uid(), amt: v, start: o.date, over: after }); }
-    close(); commit(); toast('Ab ' + ymFull(d.ym) + ' geändert');
+  occFrom: (d) => { const v = parseAmt(form().amt), r = find('rec', d.id); if (!(v > 0)) return toast('Gib einen Betrag ein.'); put('rec', stepTo(r, d.ym, v)); close(); commit(); toast('Ab ' + ymFull(d.ym) + ' geändert', () => { put('rec', r); commit(); }); },
+  recView: (d) => {
+    const r = find('rec', d.id); if (!r) return; const s0 = r.start.slice(0, 7), c = curYm(), ms = []; for (let m = s0, end = addM(c > s0 ? c : s0, 36); m <= end && ms.length < 400; m = addM(m, 1)) if (!(diffM(s0, m) % FREQ[r.freq][1])) ms.push(m);
+    const von = d.ym || ms.find((m) => m >= c) || ms[ms.length - 1], o = (cur) => ms.map((m) => opt(m, ymName(m, 1) + ' ' + m.slice(0, 4), cur)).join(''), L = recLine(r);
+    sheet(r.note || cat(r.cat).name, `<div style="text-align:center"><div style="font-size:36px;font-weight:600;letter-spacing:-.03em">${eur(nowAmt(r))}</div><div class="mut">${esc([FREQ[r.freq][0], r.scope === 'shared' ? 'gemeinsam, dein Anteil ' + eur(mine({ ...r, amt: nowAmt(r) })) : '', r.end ? 'letzte Buchung bis ' + dFull(r.end) : ''].filter(Boolean).join(', '))}</div></div>
+    <section class="card stack"><h2 style="font-size:17px">Betrag ändern</h2>${money('Neuer Betrag in Euro', 'amt', '', amtIn(nowAmt(r)))}<div class="two">${sel('Ab', 'von', o(von))}${sel('Bis', 'bis', opt('', 'Auf Dauer', '') + o(' '))}</div><button ${act('recChange', { id: r.id })} data-enter class="btn">Änderung speichern</button></section>
+    <section><h2>Beträge im Zeitverlauf</h2>${L.map((x) => `<div class="row" style="min-height:48px"><span class="t2"><span>${x.over ? (x.to !== x.from ? ymName(x.from, 1) + ' ' + x.from.slice(0, 4) + ' bis ' + ymName(x.to, 1) + ' ' + x.to.slice(0, 4) : 'Nur ' + ymFull(x.from)) : 'Ab ' + ymFull(x.from)}</span></span><span style="display:flex;align-items:center" class="b">${x.amt ? eur(x.amt) : 'ausgelassen'}${x.step || x.over ? `<button ${act('recUndo', { id: r.id, from: x.from, to: x.to || '' })} class="icb" style="margin-right:-12px" aria-label="Änderung ab ${ymFull(x.from)} entfernen">${ic('x', 18)}</button>` : ''}</span></div>`).join('')}</section>
+    <button ${act('rec', { id: r.id })} class="btn q">Alle Angaben bearbeiten</button>`);
   },
+  recChange: (d) => {
+    const f = form(), v = parseAmt(f.amt), r = find('rec', d.id), old = amtAt(r, f.von); if (!(v > 0)) return toast('Gib den neuen Betrag ein.'); if (f.bis && f.bis < f.von) return toast('„Bis“ liegt vor „Ab“.');
+    let n; if (f.bis) { const over = { ...r.over }; for (let m = f.von; m <= f.bis; m = addM(m, 1)) if (!(diffM(r.start.slice(0, 7), m) % FREQ[r.freq][1])) over[m] = v; n = { ...r, over }; } else n = stepTo(r, f.von, v);
+    put('rec', n); commit(); A.recView({ id: r.id }); toast((f.bis ? ymName(f.von, 1) + ' ' + f.von.slice(0, 4) + ' bis ' + ymName(f.bis, 1) + ' ' + f.bis.slice(0, 4) : 'Ab ' + ymFull(f.von)) + ': ' + eur(v) + (old > 0 && v !== old ? ' (' + pct(v - old, old) + ')' : ''), () => { put('rec', r); commit(); if (dlg().open) A.recView({ id: r.id }); });
+  },
+  recUndo: (d) => { const r = find('rec', d.id), over = { ...r.over }; if (d.to) { for (let m = d.from; m <= d.to; m = addM(m, 1)) delete over[m]; put('rec', { ...r, over }); } else put('rec', { ...r, steps: r.steps.filter((x) => x.from !== d.from) }); commit(); A.recView({ id: r.id }); toast('Änderung entfernt', () => { put('rec', r); commit(); if (dlg().open) A.recView({ id: r.id }); }); },
   occSkip: (d) => { const r = find('rec', d.id); put('rec', { ...r, over: { ...r.over, [d.ym]: 0 } }); close(); commit(); toast('Im ' + ymName(d.ym) + ' ausgelassen', () => { put('rec', r); commit(); }); },
   occEnd: (d) => { const r = find('rec', d.id); if (d.ym <= r.start.slice(0, 7)) return removeUndo('rec', r.id, 'Dauerauftrag entfernt'); put('rec', { ...r, end: lastDay(addM(d.ym, -1)) }); close(); commit(); toast('Ab ' + ymName(d.ym) + ' beendet', () => { put('rec', r); commit(); }); },
 
@@ -962,7 +1049,7 @@ const A = {
     const on = S.settings.sharedOn, fewo = S.groups.some((g) => g.proj === 'fewo'), list = (t) => groups(t).filter((g) => g.proj !== 'fewo').map((g) => { const l = catsOf(g.id); return l.length ? `<div><div class="sm mut" style="padding-top:8px">${esc(g.label)}</div>${l.map((c) => `<label class="chk"><input type="checkbox" name="c_${c.id}" ${c.shared ? 'checked' : ''}><span>${esc(c.name)}</span></label>`).join('')}</div>` : ''; }).join('');
     const guess = fewo ? null : S.groups.filter((g) => /ferien|fewo/i.test(g.label));
     sheet(on ? 'Gemeinsam bearbeiten' : 'Gemeinsam einrichten', `<div class="two">${fld('Name deiner Partnerin', 'partner', S.settings.partner, 'placeholder="Zum Beispiel Anna"')}${fld('Dein Anteil in Prozent', 'split', S.settings.split, 'inputmode="numeric"')}</div>
-    <section class="stack" style="gap:6px"><h2>Gemeinschaftskonto</h2>${S.accounts.slice().sort(byO).map((a) => `<label class="chk"><input type="checkbox" name="a_${a.id}" ${a.shared || (!on && /gemeinsch|gemeinsam/i.test(a.name)) ? 'checked' : ''}><span class="grow">${esc(a.name)}</span><span class="mut">${eur(a.bal)}</span></label>`).join('') || '<p class="note">Du hast noch keine Konten angelegt. Das geht später unter Mehr, Konten.</p>'}</section>
+    <section class="stack" style="gap:6px"><h2>Gemeinschaftskonto</h2>${S.accounts.filter((a) => !a.off || a.shared).sort(byO).map((a) => `<label class="chk"><input type="checkbox" name="a_${a.id}" ${a.shared || (!on && /gemeinsch|gemeinsam/i.test(a.name)) ? 'checked' : ''}><span class="grow">${esc(a.name)}</span><span class="mut">${eur(a.bal)}</span></label>`).join('') || '<p class="note">Du hast noch keine Konten angelegt. Das geht später unter Mehr, Konten.</p>'}</section>
     ${fewo ? '' : `<section>${tog('Ferienwohnung anlegen', 'fewo', !on, guess.length ? 'Nutzt deine Gruppe „' + esc(guess[0].label) + '“' : 'Eigene Kategorien für Mieteinnahmen und Kosten')}</section>`}
     <section><h2>Was teilt ihr immer?</h2><p class="note" style="margin-top:4px">Neue Buchungen in diesen Kategorien sind automatisch gemeinsam. Einzelne Käufe kannst du beim Eintragen umstellen.</p>${list('exp')}${list('inc')}</section>
     <section id="conv" hidden class="card stack" style="gap:4px"><h2>Bisherige Buchungen</h2><p class="note">In den neu gewählten Kategorien gibt es schon Buchungen und Daueraufträge. Welcher Betrag steht dort?</p>${[['full', 'Der volle Betrag', 'Ab jetzt zählt nur dein Anteil'], ['half', 'Schon mein Anteil', 'Der volle Betrag wird daraus berechnet'], ['keep', 'Nichts ändern', 'Bisheriges bleibt privat, auch Daueraufträge']].map(([v, l, s]) => `<label class="chk"><input type="radio" name="conv" value="${v}"><span class="t2"><span class="b">${l}</span><span class="sm mut">${s}</span></span></label>`).join('')}</section>
@@ -973,8 +1060,8 @@ const A = {
     const nu = newShared(f), need = affected(nu).length > 0; if (need && !f.conv) { $('#conv').scrollIntoView({ block: 'center' }); return toast('Wähle, was mit bisherigen Buchungen passiert.'); }
     await kv.set('backup', { at: Date.now(), state: structuredClone(S) }); hasOldBackup = true;
     setting('partner', f.partner); setting('split', sp); setting('sharedOn', true);
-    S.accounts.slice().forEach((a) => { const s = !!f['a_' + a.id]; if (s !== !!a.shared) put('accounts', { ...a, shared: s }); });
-    if (need && f.conv !== 'keep') affected(nu).forEach(([col, x]) => { const g = (v) => f.conv === 'half' ? r2(v * 100 / sp) : v; put(col, { ...x, scope: 'shared', paid: 'joint', amt: g(x.amt), ...(x.over ? { over: Object.fromEntries(Object.entries(x.over).map(([k, v]) => [k, g(v)])) } : {}) }); });
+    S.accounts.slice().forEach((a) => { const s = !!f['a_' + a.id]; if ('a_' + a.id in f && s !== !!a.shared) put('accounts', { ...a, shared: s }); });
+    if (need && f.conv !== 'keep') affected(nu).forEach(([col, x]) => { const g = (v) => f.conv === 'half' ? r2(v * 100 / sp) : v; put(col, { ...x, scope: 'shared', paid: 'joint', amt: g(x.amt), ...(x.over ? { over: Object.fromEntries(Object.entries(x.over).map(([k, v]) => [k, g(v)])) } : {}), ...(x.steps ? { steps: x.steps.map((y) => ({ ...y, amt: g(y.amt) })) } : {}) }); });
     S.cats.slice().forEach((c) => { const k = 'c_' + c.id; if (k in f && f[k] !== !!c.shared) put('cats', { ...c, shared: f[k] }); });
     if (f.fewo) {
       const gs = S.groups.filter((g) => /ferien|fewo/i.test(g.label)); gs.forEach((g) => { put('groups', { ...g, proj: 'fewo' }); catsOf(g.id).forEach((c) => put('cats', { ...c, shared: true })); });
@@ -990,8 +1077,8 @@ const A = {
   acc: (d) => { const a = find('accounts', d.id); if (!a) return; const h = a.hist.slice().sort((x, y) => y.t - x.t).slice(0, 15); sheet(a.name, `<div class="r" style="text-align:center"><div style="font-size:36px;font-weight:600;letter-spacing:-.03em">${eur(live(a))}</div>${moved(a) ? `<div class="mut">zuletzt eingetragen ${eur(a.bal)}, seitdem ${eur(moved(a), true)} umgebucht</div>` : ''}${a.shared ? `<div class="mut">dein Anteil ${eur(accMine(a))}</div>` : ''}</div>${fld('Neuer Kontostand', 'bal', '', 'inputmode="decimal" autocomplete="off" placeholder="' + amtIn(live(a)) + '"')}<button ${act('accBal', d)} class="btn">Stand speichern</button><section><h2>Verlauf</h2>${h.map((x, i) => `<div class="row" style="min-height:44px"><span class="mut sm">${dLong(ymd(new Date(x.t)))}</span><span class="b">${eur(x.b)} ${h[i + 1] ? `<span class="sm ${x.b < h[i + 1].b ? 'over' : 'inc'}" style="font-weight:500">${eur(x.b - h[i + 1].b, true)}</span>` : ''}</span></div>`).join('')}</section><button ${act('accEdit', d)} class="btn q">Konto bearbeiten</button>`); },
   accBal: (d) => { const v = parseAmt(form().bal), a = find('accounts', d.id); if (isNaN(v)) return toast('Gib den neuen Stand ein.'); put('accounts', { ...a, bal: v, hist: [...a.hist, { t: Date.now(), b: v }].slice(-400) }); close(); commit(); toast('Stand gespeichert'); },
   accNew: () => A.accEdit({}),
-  accEdit: (d) => { const a = find('accounts', d.id); sheet(a ? 'Konto bearbeiten' : 'Neues Konto', `${fld('Name', 'name', a?.name, 'placeholder="Zum Beispiel Tagesgeld"')}${a ? '' : money('Aktueller Stand', 'bal', '')}${sel('Gruppe', 'grp', S.accGroups.slice().sort(byO).map((g) => opt(g.id, g.label, a?.grp)).join(''))}${tog('Gemeinschaftskonto', 'shared', a?.shared, 'Zählt nur mit deinem Anteil von ' + S.settings.split + ' %')}<button ${act('accSave', d)} class="btn">Speichern</button>${a ? `<button ${act('accDel', d)} class="btn d">Konto löschen</button>` : ''}`); },
-  accSave: (d) => { const f = form(), a = find('accounts', d.id); if (!f.name) return toast('Gib einen Namen ein.'); if (a) put('accounts', { ...a, name: f.name, grp: f.grp, shared: f.shared }); else { const b = f.bal ? parseAmt(f.bal) : 0; if (isNaN(b)) return toast('Der Stand ist keine gültige Zahl.'); put('accounts', { id: uid(), name: f.name, grp: f.grp, shared: f.shared, bal: b, o: nextO(S.accounts), hist: [{ t: Date.now(), b }] }); } close(); commit(); toast('Konto gespeichert'); },
+  accEdit: (d) => { const a = find('accounts', d.id); sheet(a ? 'Konto bearbeiten' : 'Neues Konto', `${fld('Name', 'name', a?.name, 'placeholder="Zum Beispiel Tagesgeld"')}${a ? '' : money('Aktueller Stand', 'bal', '')}${sel('Gruppe', 'grp', S.accGroups.slice().sort(byO).map((g) => opt(g.id, g.label, a?.grp)).join(''))}${tog('Gemeinschaftskonto', 'shared', a?.shared, 'Zählt nur mit deinem Anteil von ' + S.settings.split + ' %')}${a ? tog('Inaktiv', 'off', a.off, 'Ausblenden, zum Beispiel nach einer Kündigung. Der bisherige Verlauf bleibt erhalten.') : ''}<button ${act('accSave', d)} class="btn">Speichern</button>${a ? `<button ${act('accDel', d)} class="btn d">Konto löschen</button>` : ''}`); },
+  accSave: async (d) => { const f = form(), a = find('accounts', d.id); if (!f.name) return toast('Gib einen Namen ein.'); if (f.off && !a.off && live(a) && !(await askOff([a]))) return; if (a) put('accounts', { ...(f.off && !a.off ? closed(a) : a), name: f.name, grp: f.grp, shared: f.shared, off: !!f.off }); else { const b = f.bal ? parseAmt(f.bal) : 0; if (isNaN(b)) return toast('Der Stand ist keine gültige Zahl.'); put('accounts', { id: uid(), name: f.name, grp: f.grp, shared: f.shared, bal: b, o: nextO(S.accounts), hist: [{ t: Date.now(), b }] }); } close(); commit(); toast('Konto gespeichert'); },
   accDel: (d) => removeUndo('accounts', d.id, 'Konto gelöscht'),
   accGroup: (d) => { const g = find('accGroups', d.id); sheet(g ? 'Gruppe bearbeiten' : 'Neue Gruppe', `${fld('Name', 'label', g?.label)}<button ${act('accGroupSave', d)} class="btn">Speichern</button>${g ? `<div class="two"><button ${act('move', { col: 'accGroups', id: g.id, d: -1 })} class="btn q">Nach oben</button><button ${act('move', { col: 'accGroups', id: g.id, d: 1 })} class="btn q">Nach unten</button></div><button ${act('accGroupDel', d)} class="btn d">Gruppe löschen</button>` : ''}`); },
   accGroupSave: (d) => { const f = form(), g = find('accGroups', d.id); if (!f.label) return toast('Gib einen Namen ein.'); put('accGroups', { ...(g || { id: uid(), o: nextO(S.accGroups) }), label: f.label }); close(); commit(); },
@@ -1009,7 +1096,7 @@ const A = {
   },
   groupMove: (d) => { const to = form().to, old = catsOf(d.id), g = find('groups', d.id); old.forEach((c, i) => put('cats', { ...c, g: to, o: nextO(catsOf(to)) })); del('groups', d.id); close(); commit(); toast('Gruppe gelöscht', () => { put('groups', g); old.forEach((c) => put('cats', c)); commit(); }); },
   groupWipe: async (d) => { const g = find('groups', d.id), cs = catsOf(g.id), items = cs.flatMap((c) => inCat(c.id)); if (items.length && !(await ask('Wirklich alles löschen?', `„${g.label}“ mit ${cs.length === 1 ? 'einer Kategorie' : cs.length + ' Kategorien'} und ${cnt(items.length)}. Die Beträge fehlen danach auch in vergangenen Monaten.`, [['Alles löschen', 1, 'd']]))) return; wipe([...items, ...cs.map((c) => ['cats', c]), ['groups', g]], 'Gruppe gelöscht'); },
-  cat: (d) => { const c = find('cats', d.id), g = find('groups', c?.g || d.g); sheet(c ? c.name : 'Neue Kategorie', `${fld('Name', 'name', c?.name)}${sel('Gruppe', 'g', groups(g.type).map((x) => opt(x.id, x.label, g.id)).join(''))}${S.settings.sharedOn ? tog('Gemeinsam', 'shared', c ? c.shared : g.proj === 'fewo', 'Gilt als Vorgabe für neue Buchungen') : ''}${g.type === 'exp' ? tog('Investition', 'inv', c?.inv, 'Zählt nicht als Ausgabe, das Geld wechselt nur das Konto') + `<div id="invBox" class="stack" ${c?.inv ? '' : 'hidden'}><div class="two">${sel('Abbuchung von', 'from', accOpts(c?.from))}${sel('Einzahlung auf', 'to', accOpts(c?.to))}</div>${tog('Kontostände mitbuchen', 'move', c?.move ?? true, 'Verschiebt den Betrag seit dem zuletzt eingetragenen Stand')}</div>` : ''}${tog('Favorit', 'fav', c?.fav, 'Steht beim Eintragen vorn')}<button ${act('catSave', d)} class="btn">Speichern</button>${c ? `<button ${act('catDel', d)} class="btn d">Kategorie löschen</button>` : ''}`); },
+  cat: (d) => { const c = find('cats', d.id), g = find('groups', c?.g || d.g); sheet(c ? c.name : 'Neue Kategorie', `${fld('Name', 'name', c?.name)}${sel('Gruppe', 'g', groups(g.type).map((x) => opt(x.id, x.label, g.id)).join(''))}${S.settings.sharedOn ? tog('Gemeinsam', 'shared', c ? c.shared : g.proj === 'fewo', 'Gilt als Vorgabe für neue Buchungen') : ''}${g.type === 'exp' ? tog('Investition', 'inv', c?.inv, 'Zählt nicht als Ausgabe, das Geld wechselt nur das Konto') + `<div id="invBox" class="stack" ${c?.inv ? '' : 'hidden'}><div class="two">${sel('Abbuchung von', 'from', accOpts(c?.from))}${sel('Einzahlung auf', 'to', accOpts(c?.to))}</div>${tog('Kontostände mitbuchen', 'move', !!c?.move, 'Verschiebt den Betrag seit dem zuletzt eingetragenen Stand')}</div>` : ''}${tog('Favorit', 'fav', c?.fav, 'Steht beim Eintragen vorn')}<button ${act('catSave', d)} class="btn">Speichern</button>${c ? `<button ${act('catDel', d)} class="btn d">Kategorie löschen</button>` : ''}`); },
   catSave: (d) => { const f = form(), c = find('cats', d.id); if (!f.name) return toast('Gib einen Namen ein.'); if (f.inv && f.from && f.from === f.to) return toast('Wähle zwei verschiedene Konten.'); const chg = !c?.since || f.from !== c.from || f.to !== c.to || !!f.move !== !!c.move; put('cats', { ...(c || { id: uid(), o: nextO(catsOf(f.g)) }), inv: !!f.inv, ...(f.inv ? { from: f.from, to: f.to, move: f.move, since: chg ? today() : c.since } : {}), name: f.name, g: f.g, fav: f.fav, shared: S.settings.sharedOn ? f.shared : !!c?.shared }); close(); commit(); toast('Gespeichert'); },
   catDel: (d) => {
     const c = find('cats', d.id), it = inCat(c.id); if (!it.length) return removeUndo('cats', c.id, 'Kategorie gelöscht');
@@ -1026,7 +1113,7 @@ const A = {
     const line = (l, v) => v ? `<div class="row" style="min-height:50px"><span class="mut">${l}</span><span class="b r" style="overflow-wrap:anywhere">${v}</span></div>` : '', dt = (x) => x ? dShort(x) + ' ' + x.slice(0, 4) : '';
     sheet(c.type, `${conNums(c).length ? `<div class="stack" style="gap:8px">${conNums(c).map(([v, l]) => `<button ${act('copy', { v, l })} class="card head" style="width:100%"><span class="t2"><span class="sm mut">${l}</span><span class="b" style="font-size:19px;overflow-wrap:anywhere">${esc(v)}</span></span><span class="link" style="gap:6px">${ic('copy', 20)}Kopieren</span></button>`).join('')}</div>` : ''}
     <section class="stack"><h2>Bilder</h2><div id="ph" class="stack"></div></section>
-    <div>${line('Anbieter oder Person', esc(c.provider))}${line('Kosten', c.cost ? eur(c.cost) + ' ' + FREQ[c.freq || 'monthly'][0].toLowerCase() : '')}${line('Kündbar bis', dt(c.notice))}${line(isDoc(c) ? 'Gültig bis' : c.canceled ? 'Endet am' : 'Verlängert sich am', dt(c.end))}${line('Status', c.canceled ? 'Gekündigt' : '')}</div>
+    <div>${line('Anbieter oder Person', esc(c.provider))}${line('Kosten', c.cost ? eur(c.cost) + ' ' + FREQ[c.freq || 'monthly'][0].toLowerCase() : '')}${line('Kündbar bis', dt(c.notice))}${line({ valid: 'Gültig bis', info: 'Datum', renew: c.canceled ? 'Endet am' : 'Verlängert sich am' }[dk(c)], dt(c.end))}${line('Status', c.canceled ? 'Gekündigt' : '')}</div>
     ${c.note ? `<section class="stack" style="gap:6px"><div class="head"><h2>Kommentar</h2><button ${act('copy', { v: c.note, l: 'Kommentar' })} class="link" style="gap:6px">${ic('copy', 18)}Kopieren</button></div><p style="white-space:pre-line;overflow-wrap:anywhere">${esc(c.note)}</p></section>` : ''}
     <button ${act('conEdit', d)} class="btn">Bearbeiten</button>`); drawImgs();
   },
@@ -1034,7 +1121,7 @@ const A = {
     const c = find('contracts', d.id); V.imgs = conImgs(c).slice(); V.onImgs = drawImgs;
     sheet(c ? 'Eintrag bearbeiten' : 'Neuer Eintrag', `<div class="two">${fld('Bezeichnung', 'type', c?.type, 'placeholder="Zum Beispiel Internet"')}${fld('Gruppe', 'group', c?.group, 'list="cg" placeholder="Zum Beispiel Wohnen"')}</div><datalist id="cg">${[...new Set(S.contracts.map((x) => x.group))].map((g) => `<option value="${esc(g)}">`).join('')}</datalist>${fld('Anbieter oder Person', 'provider', c?.provider)}<div class="two">${fld('Vertrags- oder Ausweisnummer', 'number', c?.number, 'autocomplete="off"')}${fld('Kontonummer oder IBAN', 'account', c?.account, 'autocomplete="off"')}</div>
     <section class="stack" style="gap:8px"><span class="sm mut">Bilder, zum Beispiel Vorder- und Rückseite</span><div id="ph" class="stack"></div></section>
-    <div class="two">${money('Kosten in Euro', 'cost', c?.cost)}${sel('Zahlung', 'freq', Object.entries(FREQ).map(([k, x]) => opt(k, x[0], c?.freq || 'monthly')).join(''))}</div><div class="two">${fld('Kündbar bis', 'notice', c?.notice, 'type="date"')}${fld('Verlängert sich oder gültig bis', 'end', c?.end, 'type="date"')}</div><label class="fld">Kommentar<textarea name="note" rows="3">${esc(c?.note)}</textarea></label>${tog('Gekündigt', 'canceled', c?.canceled)}
+    <div class="two">${money('Kosten in Euro', 'cost', c?.cost)}${sel('Zahlung', 'freq', Object.entries(FREQ).map(([k, x]) => opt(k, x[0], c?.freq || 'monthly')).join(''))}</div><div class="stack">${fld('Datum', 'end', c?.end, 'type="date"')}${sel('Bedeutung des Datums', 'dk', opt('renew', 'Vertrag endet oder verlängert sich', c ? dk(c) : 'renew') + opt('valid', 'Gültig bis', c && dk(c)) + opt('info', 'Nur zur Information', c && dk(c)))}</div>${fld('Kündbar bis (optional)', 'notice', c?.notice, 'type="date"')}<label class="fld">Kommentar<textarea name="note" rows="3">${esc(c?.note)}</textarea></label>${tog('Gekündigt', 'canceled', c?.canceled)}
     <button ${act('conSave', d)} class="btn">Speichern</button>${c ? `<button ${act('conDel', d)} class="btn d">Eintrag löschen</button>` : ''}`); drawImgs();
   },
   copy: (d) => copyText(d.v, d.l),
@@ -1058,6 +1145,34 @@ const A = {
 
   /* App */
   theme: () => sheet('Darstellung', `<div>${[['', 'Wie im System'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([v, l]) => `<label class="chk"><input type="radio" name="th" value="${v}" ${theme === v ? 'checked' : ''}><span class="b">${l}</span></label>`).join('')}</div>`),
+  /* Vermögen und Konten */
+  cmp: (d) => { V.cmp = d.k; render(); },
+  sinceSet: () => sheet('Vergleichsdatum', `${fld('Veränderung seit', 'since', V.since || firstBal(), `type="date" max="${today()}"`)}<button ${act('sinceSave')} class="btn">Übernehmen</button>`),
+  sinceSave: () => { const v = form().since; if (!isYmd(v) || v > today()) return toast('Wähle ein Datum bis heute.'); V.since = v; kv.set('since', v); close(); render(); },
+  mark: (d) => sheet('Früheres Vermögen', `<p class="note">Wie hoch war dein Gesamtvermögen am ${dFull(d.d)}? Ein ungefährer Wert reicht für den Vergleich.</p>${money('Vermögen in Euro', 'amt', markAt(d.d)?.amt)}<button ${act('markSave', d)} data-enter class="btn">Speichern</button>${markAt(d.d) ? `<button ${act('markDel', d)} class="btn d">Wert löschen</button>` : ''}`),
+  markSave: (d) => { const v = parseAmt(form().amt); if (isNaN(v)) return toast('Gib einen Betrag ein.'); setting('marks', [...(S.settings.marks || []).filter((m) => m !== markAt(d.d)), { d: d.d, amt: v }]); close(); commit(); toast('Wert gespeichert'); },
+  markDel: (d) => { const x = markAt(d.d); setting('marks', S.settings.marks.filter((m) => m !== x)); close(); commit(); },
+  showOff: () => { V.showOff = !V.showOff; render(); }, showCan: () => { setting('showCan', !S.settings.showCan); commit(); },
+  accAll: () => sheet('Kontostände aktualisieren', `<p class="note">Trage nur ein, was sich geändert hat. Leere Felder bleiben unverändert.</p>${accGr((a) => !a.off).map(([g, l]) => `<section><h2>${esc(g.label)}</h2>${l.map((a) => `<label class="row" style="min-height:56px;padding:5px 0"><span class="b grow">${esc(a.name)}</span><input class="inp r" style="width:138px;min-height:44px" name="k_${a.id}" inputmode="decimal" autocomplete="off" placeholder="${amtIn(live(a))}"></label>`).join('')}</section>`).join('')}<div class="foot"><button ${act('accAllSave')} data-last class="btn">Stände speichern</button></div>`),
+  accAllSave: () => {
+    const f = form(), ch = []; for (const k in f) if (k.startsWith('k_') && f[k]) { const v = parseAmt(f[k]); if (isNaN(v)) { $(`[name="${k}"]`, dlg()).focus(); return toast('Das ist keine gültige Zahl.'); } ch.push([find('accounts', k.slice(2)), v]); }
+    if (!ch.length) return close(); const old = ch.map((x) => x[0]), w = wealth(); ch.forEach(([a, v]) => put('accounts', { ...a, bal: v, hist: [...a.hist, { t: Date.now(), b: v }].slice(-400) })); memo = {}; const n = r2(wealth() - w); close(); commit(); toast((ch.length === 1 ? 'Ein Stand' : ch.length + ' Stände') + ' gespeichert, Vermögen ' + eur(n, true), () => { old.forEach((a) => put('accounts', a)); commit(); });
+  },
+  accHide: () => sheet('Konten ausblenden', `<p class="note">Entferne den Haken bei Konten, die du nicht mehr hast oder nicht sehen willst. Ihr Verlauf bleibt erhalten, und du kannst sie jederzeit wieder einblenden.</p><button ${act('hideZero')} class="btn q">Alle Konten mit 0 € abwählen</button>${accGr(() => true).map(([g, l]) => `<section><h2>${esc(g.label)}</h2>${l.map((a) => `<label class="chk"><input type="checkbox" name="v_${a.id}" ${a.off ? '' : 'checked'} ${live(a) ? '' : 'data-zero'}><span class="grow">${esc(a.name)}</span><span class="mut">${eur(live(a))}</span></label>`).join('')}</section>`).join('')}<div class="foot"><button ${act('hideSave')} class="btn">Übernehmen</button></div>`),
+  hideZero: () => dlg().querySelectorAll('[data-zero]').forEach((i) => i.checked = false),
+  hideSave: async () => {
+    const f = form(), ch = S.accounts.filter((a) => ('v_' + a.id) in f && !!a.off === f['v_' + a.id]), money = ch.filter((a) => !a.off && live(a)); if (money.length && !(await askOff(money))) return;
+    ch.forEach((a) => put('accounts', a.off ? { ...a, off: false } : closed(a))); close(); if (!ch.length) return; V.showOff = false; commit(); toast(ch.length === 1 ? 'Ein Konto geändert' : ch.length + ' Konten geändert', () => { ch.forEach((a) => put('accounts', a)); commit(); });
+  },
+
+  /* Monatserfassung */
+  monat: (d) => drawMonat(d.ym),
+  monNav: (d) => { if (monSave(d.ym) !== false) drawMonat(addM(d.ym, +d.d)); },
+  monCell: (d) => { if (monSave(d.ym) === false) return; V.ret = d.ym; cellSheet(d.id, d.ym); },
+  monSave: (d) => { const u = monSave(d.ym); if (u === false) return; close(); const m = monState(d.ym); toast(u ? `${ymName(d.ym)}: ${u.length === 1 ? 'ein Betrag' : u.length + ' Beträge'} gespeichert, ${m.done} von ${m.n} Positionen` : 'Keine neuen Beträge', u && (() => { u.forEach((x) => x()); commit(); })); },
+  monSel: (d) => { if (monSave(d.ym) === false) return; const av = autoVari(); sheet('Positionen auswählen', `<p class="note">Was trägst du jeden Monat von Hand ein? Feste Beträge legst du besser als Dauerauftrag an.</p>${colCats().filter((x) => x[1].length).map(([t, cs]) => `<section><h2>${{ inc: 'Einnahmen', exp: 'Ausgaben', inv: 'Investiert' }[t]}</h2>${cs.map((c) => `<label class="chk"><input type="checkbox" name="m_${c.id}" ${c.vari ?? av.has(c.id) ? 'checked' : ''}><span class="grow">${esc(c.name)}</span><span class="sm mut">${esc(find('groups', c.g).label)}</span></label>`).join('')}</section>`).join('')}<section class="card" style="padding:4px 18px">${tog('Automatisch öffnen', 'pop', S.settings.monPop !== false, 'Einmal zu Monatsbeginn für den vergangenen Monat, wenn noch etwas fehlt')}</section><div class="foot"><button ${act('monSelSave', d)} class="btn">Übernehmen</button></div>`); },
+  monSelSave: (d) => { const f = form(), av = autoVari(); S.cats.slice().forEach((c) => { const k = 'm_' + c.id; if (k in f && f[k] !== (c.vari ?? av.has(c.id))) put('cats', { ...c, vari: f[k] }); }); if (f.pop !== (S.settings.monPop !== false)) setting('monPop', f.pop); commit(); drawMonat(d.ym); },
+  monNew: (d) => { if (monSave(d.ym) === false) return; close(); openForm({ date: cellDate(d.ym) }); },
   review: () => sheet('Daueraufträge prüfen', `<p class="note">Seit wann laufen diese Daueraufträge, und an welchem Tag wird gebucht? Die Jahre sind geschätzt.</p>${S.rec.filter((r) => !r.end).map((r) => fld(esc(cat(r.cat).name) + ', ' + eur(r.amt) + ' ' + FREQ[r.freq][0].toLowerCase(), 'r_' + r.id, r.start, 'type="date"')).join('')}<button ${act('reviewSave')} class="btn">Übernehmen</button>`),
   reviewSave: () => { const f = form(); S.rec.slice().forEach((r) => { const v = f['r_' + r.id]; if (isYmd(v) && v !== r.start) { put('rec', { ...r, start: v, day: +v.slice(8) }); } }); delete S.review; close(); commit(); toast('Daueraufträge übernommen'); },
   sync: async () => { const p = syncNow(); render(); if (await p) toast('Alles gesichert'); },
@@ -1093,7 +1208,7 @@ const A = {
   pasteGo: () => importText(form().code),
   restore: async () => { const b = await kv.get('backup'); if (b && await ask('Vorherigen Stand laden?', `Stand ${when(b.at)}: ${desc(b.state)}. Der jetzige Stand wird dafür zurückgelegt.`, [['Laden', 1]])) { await replaceState(b.state); toast('Stand wiederhergestellt'); } },
 };
-const accOpts = (cur) => opt('', 'Bitte wählen', cur) + S.accGroups.slice().sort(byO).map((g) => { const l = S.accounts.filter((a) => a.grp === g.id).sort(byO); return l.length ? `<optgroup label="${esc(g.label)}">${l.map((a) => opt(a.id, a.name, cur)).join('')}</optgroup>` : ''; }).join('');
+const accOpts = (cur) => opt('', 'Bitte wählen', cur) + S.accGroups.slice().sort(byO).map((g) => { const l = S.accounts.filter((a) => a.grp === g.id && (!a.off || a.id === cur)).sort(byO); return l.length ? `<optgroup label="${esc(g.label)}">${l.map((a) => opt(a.id, a.name, cur)).join('')}</optgroup>` : ''; }).join('');
 const desc = (s) => { const l = s.entries.reduce((m, e) => e.date > m && e.date <= today() ? e.date : m, ''); return s.entries.length + (s.entries.length === 1 ? ' Buchung' : ' Buchungen') + (l ? ', letzte am ' + dLong(l) : ''); };
 const newShared = (f) => new Set(S.cats.filter((c) => f['c_' + c.id] && !c.shared || (f.fewo && /ferien|fewo/i.test(find('groups', c.g)?.label || '') && !c.shared)).map((c) => c.id));
 const affected = (ids) => ['entries', 'rec'].flatMap((k) => S[k].filter((x) => ids.has(x.cat) && x.scope !== 'shared').map((x) => [k, x]));
@@ -1142,7 +1257,7 @@ async function importText(txt) {
 /* ---------- Aufbau ---------- */
 let theme = '';
 function applyTheme() { const d = theme === 'dark' || (!theme && matchMedia('(prefers-color-scheme: dark)').matches); document.documentElement.dataset.theme = d ? 'dark' : 'light'; $('meta[name=theme-color]').content = ['start'].includes(V.route) ? (d ? '#0F4748' : '#0C3F40') : d ? '#0D1B1C' : '#F1F5F4'; }
-const NAV = [['start', 'home', 'Start'], ['umsaetze', 'list', 'Umsätze'], ['+'], ['uebersicht', 'bars', 'Übersicht'], ['gemeinsam', 'two', 'Gemeinsam', 'desk'], ['konten', 'wallet', 'Konten', 'desk'], ['vertraege', 'doc', 'Verträge', 'desk'], ['cashback', 'tag', 'Cashback', 'desk'], ['dauer', 'rep', 'Daueraufträge', 'desk'], ['kategorien', 'bars', 'Budgets', 'desk'], ['sicherung', 'cloud', 'Sicherung', 'desk'], ['mehr', 'grid', 'Mehr']];
+const NAV = [['start', 'home', 'Start'], ['umsaetze', 'list', 'Umsätze'], ['+'], ['uebersicht', 'bars', 'Übersicht'], ['gemeinsam', 'two', 'Gemeinsam', 'desk'], ['vermoegen', 'bars', 'Vermögen', 'desk'], ['konten', 'wallet', 'Konten', 'desk'], ['vertraege', 'doc', 'Verträge', 'desk'], ['cashback', 'tag', 'Cashback', 'desk'], ['dauer', 'rep', 'Daueraufträge', 'desk'], ['kategorien', 'bars', 'Budgets', 'desk'], ['sicherung', 'cloud', 'Sicherung', 'desk'], ['mehr', 'grid', 'Mehr']];
 function drawNav() {
   const r = V.route === 'jahr' ? 'uebersicht' : V.route;
   $('nav').innerHTML = '<div class="brand">Haushaltsbuch</div>' + NAV.map(([k, i, l, c = '']) => k === '+' ? `<button ${act('add')} class="add" aria-label="Neue Buchung">${ic('plus', 26)}<span>Neue Buchung</span></button>` : `<a class="${c}" href="#/${k}" ${r === k || (k === 'mehr' && matchMedia('(max-width:919px)').matches && !['start', 'umsaetze', 'uebersicht'].includes(r)) ? 'aria-current="page"' : ''}>${ic(i, c === 'desk' ? 20 : 24)}${l}</a>`).join('');
@@ -1167,7 +1282,7 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || $('#ask').open) return;
-  if (e.target.name?.startsWith('k_')) { e.preventDefault(); const l = [...dlg().querySelectorAll('[name^=k_]')], n = l[l.indexOf(e.target) + 1]; n ? (n.focus(), n.select()) : $('[data-a=colSave]').click(); }
+  if (e.target.name?.startsWith('k_')) { e.preventDefault(); const l = [...dlg().querySelectorAll('[name^=k_]')], n = l[l.indexOf(e.target) + 1]; n ? (n.focus(), n.select()) : $('[data-a=colSave],[data-last]', dlg()).click(); }
   else { const b = $('[data-enter]', dlg()); if (b) { e.preventDefault(); b.click(); } }
 });
 document.addEventListener('pointerdown', (e) => {
@@ -1191,8 +1306,9 @@ document.addEventListener('keydown', (e) => {
 
 /* Einmalig: vorhandene ETF-Kategorien als Investition kennzeichnen */
 function setupInv() {
+  if (!S.settings.moveOff) { S.cats.filter((c) => c.move).forEach((c) => put('cats', { ...c, move: false })); setting('moveOff', true); memo = {}; kv.set('state', S); if (C.on) C.dirty = true; }
   if (S.settings.invInit) return; const l = S.cats.filter((c) => /\betf\b/i.test(c.name) && c.inv === undefined && find('groups', c.g)?.type === 'exp'); if (!l.length) return;
-  const to = S.accounts.find((a) => /scalable/i.test(a.name))?.id || ''; l.forEach((c) => put('cats', { ...c, inv: true, from: '', to, move: true, since: today() })); S.settings.invInit = true; S.settings.u = Math.max(Date.now(), (S.settings.u || 0) + 1); memo = {}; kv.set('state', S); if (C.on) C.dirty = true;
+  const to = S.accounts.find((a) => /scalable/i.test(a.name))?.id || ''; l.forEach((c) => put('cats', { ...c, inv: true, from: '', to, move: false, since: today() })); S.settings.invInit = true; S.settings.u = Math.max(Date.now(), (S.settings.u || 0) + 1); memo = {}; kv.set('state', S); if (C.on) C.dirty = true;
 }
 async function boot() {
   const d = dlg(); d.addEventListener('click', (e) => { if (e.target === d) close(); }); d.addEventListener('close', () => { d.innerHTML = ''; if (V.stale) { V.stale = false; render(); } });
@@ -1212,14 +1328,14 @@ async function boot() {
   }
   setupInv();
   addEventListener('hashchange', route); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
-  route(); if (msg) toast(msg); navigator.storage?.persist?.().catch(() => {});
+  V.since = (await kv.get('since')) || ''; route(); if (msg) toast(msg); monPopup(); navigator.storage?.persist?.().catch(() => {});
   bc?.addEventListener('message', async () => { const n = await kv.get('state'); if (n) { S = n; memo = {}; onRemote(); } });
   if (C.on) syncNow(); else sweepImgs();
   let day = today();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { if (C.on && C.dirty) { clearTimeout(syncTimer); syncNow(); } return; }
     if (day !== today()) { if (V.ym === day.slice(0, 7)) V.ym = curYm(); day = today(); memo = {}; onRemote(); }
-    if (C.on && Date.now() - C.at > 180000) syncNow();
+    setTimeout(monPopup, 300); if (C.on && Date.now() - C.at > 180000) syncNow();
   });
   addEventListener('online', () => C.on && C.dirty && syncNow());
 }
